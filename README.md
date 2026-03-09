@@ -2,7 +2,7 @@
 Cornell Fintech Spring 26 Project
 
 Project Structure: 
-
+```
 src/
 ├── core/
 │   └── pipeline.py          # Orchestrates the full module pipeline
@@ -19,6 +19,7 @@ src/
 └── utils/
     ├── __init__.py
     └── models.py            # Shared data models / types (DocumentRecord, etc.)
+```
 
-Module 1 — File Ingestion & Parsing (modules/ingestion/)
-Module 2 — Report Classification (modules/classification/)
+- **Module 1** — File Ingestion & Parsing (`modules/ingestion/`)
+- **Module 2** — Report Classification (`modules/classification/`)
