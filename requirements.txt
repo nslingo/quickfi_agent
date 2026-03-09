@@ -1,0 +1,12 @@
+# Module 1 — Ingestion & Parsing
+pdfplumber          # Primary PDF text extraction
+PyMuPDF             # Fallback PDF extraction (import as fitz)
+pypdf               # PDF validation (password check, metadata)
+beautifulsoup4      # HTML parsing
+lxml                # HTML parser backend for BeautifulSoup
+
+# Module 2 — Classification
+# No additional dependencies — uses standard library + models above
+
+# Shared / Utilities
+python-dotenv       # Environment variable management
