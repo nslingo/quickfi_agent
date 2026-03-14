@@ -127,4 +127,10 @@ def build_validation_error(reason: str) -> str:
         'password_protected' → 'This PDF is password-protected. Please upload an unlocked version.'
       - Return a generic fallback for unrecognized reasons
     """
-    pass
+    messages = {
+        "empty": "This file appears to be empty. Please upload a valid document.",
+        "corrupted": "This file appears to be corrupted and could not be read. Please re-export or re-download the file and try again.",
+        "password_protected": "This PDF is password-protected. Please upload an unlocked version.",
+        "unsupported_type": "This file type is not supported. Please upload a PDF or HTML document.",
+    }
+    return messages.get(reason, f"This file could not be processed (reason: {reason}). Please try again or contact support.")
