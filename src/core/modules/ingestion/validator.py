@@ -37,7 +37,30 @@ def validate_file(doc_record: DocumentRecord, file_path: str) -> DocumentRecord:
       - Short-circuit on first failure (don't continue if already invalid)
       - Return record with VALID status if all checks pass
     """
-    pass
+    file_type = doc_record.file_type
+
+    if is_empty_file(file_path):
+        doc_record.status = FileStatus.INVALID
+        doc_record.error_message = build_validation_error("empty")
+        return doc_record
+
+    if is_corrupted(file_path, file_type):
+        doc_record.status = FileStatus.INVALID
+        doc_record.error_message = build_validation_error("corrupted")
+        return doc_record
+
+    if file_type == "pdf" and is_password_protected(file_path):
+        doc_record.status = FileStatus.INVALID
+        doc_record.error_message = build_validation_error("password_protected")
+        return doc_record
+
+    if not is_supported_file_type(file_type):
+        doc_record.status = FileStatus.INVALID
+        doc_record.error_message = build_validation_error("unsupported_type")
+        return doc_record
+
+    doc_record.status = FileStatus.VALID
+    return doc_record
 
 
 def is_empty_file(file_path: str) -> bool:
