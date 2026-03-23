@@ -34,12 +34,15 @@ DNB_KEYWORDS = {
         "d-u-n-s",
         "duns",
         "commercial credit score",
+        "public Filings"
+        "NAICS Code"
+        "PAYDEX"
+        "cash flow"
     ],
     "medium_weight": [
         "dun & bradstreet",
         "public filings",
         "company overview",
-        "naics code",
         "sic code",
     ],
     "low_weight": [
@@ -57,6 +60,7 @@ PAYNET_KEYWORDS = {
         "paynet member agreement",
         "credit history report",
         "for use of paynet member",
+        "obligor entity name"
     ],
     "medium_weight": [
         "payment summary",
@@ -79,6 +83,7 @@ MIDDESK_KEYWORDS = {
         "sos filings",
         "secretary of state filings",
         "watchlists",
+        "bankruptcies"
     ],
     "medium_weight": [
         "submitted information",
@@ -87,6 +92,8 @@ MIDDESK_KEYWORDS = {
         "entity type",
         "watchlist",
         "insights",
+        "screened names"
+        "jurisdiction"
     ],
     "low_weight": [
         "office address",
@@ -102,6 +109,7 @@ EQUIFAX_KEYWORDS = {
         "response from equifax",
         "trades summary & account status",
         "equifax information services",
+        
     ],
     "medium_weight": [
         "equifax",
@@ -109,12 +117,20 @@ EQUIFAX_KEYWORDS = {
         "alerts and triggers",
         "3rd party collections",
         "potential negative info",
+        "death date"
+        "death state"
+        
+    
     ],
     "low_weight": [
         "date pulled",
         "consumer information",
         "credit inquiries",
         "account overview",
+        "customer name"
+        "customer reference number"
+        "issue date"
+        "issue state"
     ],
 }
 
@@ -131,6 +147,10 @@ RISK_INFORM_BUSINESS_KEYWORDS = {
         "single risk indicators",
         "business overview",
         "worldbase",
+        "industry classificationc codes", 
+        "source documents"
+        "ucc filings"
+        
     ],
     "low_weight": [
         "table of contents",
@@ -148,6 +168,8 @@ RISK_INFORM_PERSONAL_KEYWORDS = {
         "risk inform report",        # present in personal; business has "risk inform business report"
         "deed transfer",
         "real property",
+        "real-time incarceration and arrest records",
+        "synthetic identity"
     ],
     "medium_weight": [
         "single risk indicators",
