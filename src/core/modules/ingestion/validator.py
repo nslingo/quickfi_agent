@@ -11,6 +11,7 @@ Validation runs immediately after upload, before any text extraction.
 """
 
 from src.utils.models import DocumentRecord, FileStatus
+import os
 
 
 def validate_file(doc_record: DocumentRecord, file_path: str) -> DocumentRecord:
@@ -53,7 +54,9 @@ def is_empty_file(file_path: str) -> bool:
       - Use os.path.getsize(file_path) == 0
       - Consider a minimum viable size (e.g. < 100 bytes = effectively empty)
     """
-    pass
+    smallest_size = 100
+    file_size = os.path.getsize(file_path)
+    return file_size < smallest_size
 
 
 def is_corrupted(file_path: str, file_type: str) -> bool:
@@ -108,7 +111,7 @@ def is_supported_file_type(file_type: str) -> bool:
     TODO:
       - Simple check: return file_type in ['pdf', 'html']
     """
-    pass
+    return file_type in ['pdf', 'html']
 
 
 def build_validation_error(reason: str) -> str:
