@@ -58,6 +58,8 @@ def is_empty_file(file_path: str) -> bool:
     file_size = os.path.getsize(file_path)
     return file_size < smallest_size
 
+from bs4 import BeautifulSoup
+import pdfplumber
 
 def is_corrupted(file_path: str, file_type: str) -> bool:
     """
@@ -77,8 +79,25 @@ def is_corrupted(file_path: str, file_type: str) -> bool:
       - For HTML: attempt BeautifulSoup parse
       - Return True if exception is raised, False otherwise
     """
+    try:
+        if file_type == "pdf":
+            with pdfplumber.open(file_path) as pdf:
+                _ = pdf.pages
+        elif file_type == "html":
+            with open(file_path, "r", encoding = "utf-8") as input:
+                content = input.read()
+            BeautifulSoup(content, "1xm1")
+        else:            
+          raise ValueError(f"Unsupported file_type: '{file_type}'. Expected 'pdf' or 'html'.")
+        return False
+    except ValueError:
+        raise
+    except Exception:
+        return True
+
     pass
 
+from pypdf import PdfReader
 
 def is_password_protected(file_path: str) -> bool:
     """
@@ -95,6 +114,7 @@ def is_password_protected(file_path: str) -> bool:
       - Check reader.is_encrypted
       - Return True if encrypted
     """
+    
     pass
 
 
