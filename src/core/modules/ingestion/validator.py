@@ -114,7 +114,8 @@ def is_password_protected(file_path: str) -> bool:
       - Check reader.is_encrypted
       - Return True if encrypted
     """
-    
+    reader = PdfReader(file_path) 
+    return reader.is_encrypted
     pass
 
 
