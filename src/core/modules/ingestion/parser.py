@@ -17,20 +17,62 @@ def extract_text_from_pdf(file_path: str) -> str:
     Extracts raw text from a PDF file.
 
     Uses pdfplumber as the primary library. Falls back to PyMuPDF (fitz)
-    if pdfplumber returns empty or unusably short results.
+    if pdfplumber returns empty or unusably short results. If both fail,
+    uses OCR (pytesseract) for image-based PDFs.
 
     Args:
         file_path — Path to the stored PDF file
 
     Returns plain text string of the full document.
-
-    TODO:
-      - Try pdfplumber first: open file, iterate pages, concatenate text
-      - If result is empty or below minimum length, try PyMuPDF (fitz)
-      - Call is_text_extraction_successful() to check each result
-      - Return empty string with a warning log if both methods fail
     """
-    pass
+    import pdfplumber
+    import fitz  # PyMuPDF
+    import warnings
+    import logging
+
+    # Suppress PDF parsing warnings
+    warnings.filterwarnings('ignore')
+    logging.getLogger('pdfplumber').setLevel(logging.ERROR)
+    logging.getLogger('pdfminer').setLevel(logging.ERROR)
+
+    # Try pdfplumber first
+    try:
+        text_parts = []
+        with pdfplumber.open(file_path) as pdf:
+            for page in pdf.pages:
+                page_text = page.extract_text()
+                if page_text:
+                    text_parts.append(page_text)
+        text = "\n".join(text_parts)
+
+        if is_text_extraction_successful(text):
+            return normalize_text(text)
+    except Exception:
+        pass  # Silently fall back to PyMuPDF
+
+    # Fallback to PyMuPDF
+    try:
+        text_parts = []
+        doc = fitz.open(file_path)
+        for page in doc:
+            text_parts.append(page.get_text())
+        doc.close()
+        text = "\n".join(text_parts)
+
+        if is_text_extraction_successful(text):
+            return normalize_text(text)
+    except Exception:
+        pass  # Fall back to OCR
+
+    # Final fallback: OCR for image-based PDFs
+    try:
+        text = extract_text_with_ocr(file_path)
+        if is_text_extraction_successful(text):
+            return normalize_text(text)
+    except Exception:
+        pass  # All methods failed
+
+    return ""
 
 
 def extract_text_from_html(file_path: str) -> str:
@@ -44,15 +86,20 @@ def extract_text_from_html(file_path: str) -> str:
         file_path — Path to the stored HTML file
 
     Returns plain text string of visible page content.
-
-    TODO:
-      - Open and read the HTML file
-      - Parse with BeautifulSoup (html.parser or lxml)
-      - Remove <script>, <style>, <meta>, <head> tags
-      - Extract .get_text() with whitespace normalization
-      - Return cleaned string
     """
-    pass
+    from bs4 import BeautifulSoup
+
+    with open(file_path, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    soup = BeautifulSoup(content, "lxml")
+
+    # Remove unwanted tags
+    for tag in soup(["script", "style", "meta", "head"]):
+        tag.decompose()
+
+    text = soup.get_text(separator=" ", strip=True)
+    return normalize_text(text)
 
 
 def normalize_text(raw_text: str) -> str:
@@ -69,12 +116,44 @@ def normalize_text(raw_text: str) -> str:
         raw_text — Raw text string from any extraction method
 
     Returns a cleaned, normalized plain text string.
-
-    TODO:
-      - Use regex to collapse whitespace
-      - Strip non-printable chars with str.isprintable() or regex
     """
-    pass
+    import re
+
+    # Remove null bytes and non-printable characters
+    text = "".join(char for char in raw_text if char.isprintable() or char in "\n\t ")
+
+    # Collapse multiple whitespace/newlines into single spaces
+    text = re.sub(r'\s+', ' ', text)
+
+    # Strip leading/trailing whitespace
+    return text.strip()
+
+
+def extract_text_with_ocr(file_path: str) -> str:
+    """
+    Extracts text from image-based PDFs using OCR (Optical Character Recognition).
+
+    Uses pdf2image to convert PDF pages to images, then pytesseract for OCR.
+
+    Args:
+        file_path — Path to the stored PDF file
+
+    Returns plain text string extracted via OCR.
+    """
+    from pdf2image import convert_from_path
+    import pytesseract
+
+    # Convert PDF to images
+    images = convert_from_path(file_path)
+
+    # Extract text from each page
+    text_parts = []
+    for image in images:
+        page_text = pytesseract.image_to_string(image)
+        if page_text:
+            text_parts.append(page_text)
+
+    return "\n".join(text_parts)
 
 
 def is_text_extraction_successful(text: str, min_length: int = 50) -> bool:
@@ -87,9 +166,5 @@ def is_text_extraction_successful(text: str, min_length: int = 50) -> bool:
         min_length — Minimum character count to be considered valid (default 50)
 
     Returns True if text meets the minimum threshold, False otherwise.
-
-    TODO:
-      - Check len(text.strip()) >= min_length
-      - Optionally check for common garbage patterns (e.g. all special chars)
     """
-    pass
+    return len(text.strip()) >= min_length

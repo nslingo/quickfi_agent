@@ -15,7 +15,7 @@ but continues processing other records in the batch.
 """
 
 from typing import List
-from src.utils.models import DocumentRecord, FileStatus
+from src.core.utils.models import DocumentRecord, FileStatus
 
 
 def run_pipeline(files: list) -> List[DocumentRecord]:
@@ -35,14 +35,37 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
         files — List of raw uploaded file objects from the web framework
 
     Returns list of DocumentRecords (mix of VALID, INVALID, DUPLICATE, UNKNOWN_TYPE)
-
-    TODO:
-      - Import and call each module function in order
-      - Skip records with status=INVALID in later steps (don't parse invalid files)
-      - Log each step for debugging
-      - Return full list including failed records (frontend needs to show errors too)
     """
-    pass
+    from src.core.modules.ingestion.uploader import handle_upload
+    from src.core.modules.ingestion.validator import validate_file
+    from src.core.modules.ingestion.uploader import route_to_parser
+    from src.core.modules.classification.classifier import classify_batch
+    from src.core.modules.ingestion.uploader import check_for_duplicates
+
+    # Step 1: Handle upload (creates DocumentRecords)
+    doc_records = handle_upload(files)
+
+    # Step 2 & 3: Validate and parse each file
+    for record in doc_records:
+        if record.status == FileStatus.PENDING:
+            # Validation needs file_path - we'll need to store this in the record
+            # For now, assume file_path is stored in metadata
+            file_path = record.metadata.get('file_path', '')
+            record = validate_file(record, file_path)
+
+            # Only parse if validation passed
+            if record.status == FileStatus.VALID:
+                record = route_to_parser(record, file_path)
+
+    # Step 4: Classify valid records
+    valid_records = filter_valid_records(doc_records)
+    if valid_records:
+        classify_batch(valid_records)
+
+    # Step 5: Check for duplicates across all classified records
+    doc_records = check_for_duplicates(doc_records, [])
+
+    return doc_records
 
 
 def filter_valid_records(doc_records: List[DocumentRecord]) -> List[DocumentRecord]:
@@ -54,11 +77,8 @@ def filter_valid_records(doc_records: List[DocumentRecord]) -> List[DocumentReco
         doc_records — Full list of DocumentRecords
 
     Returns filtered list containing only VALID records.
-
-    TODO:
-      - Simple list comprehension filtering on status == FileStatus.VALID
     """
-    pass
+    return [record for record in doc_records if record.status == FileStatus.VALID]
 
 
 def summarize_pipeline_results(doc_records: List[DocumentRecord]) -> dict:
@@ -76,10 +96,38 @@ def summarize_pipeline_results(doc_records: List[DocumentRecord]) -> dict:
         doc_records — Final list of DocumentRecords after full pipeline run
 
     Returns a dict summary.
-
-    TODO:
-      - Iterate records and tally counts by status and doc_type
-      - Collect error_messages from INVALID records
-      - Return structured dict for the frontend to consume
     """
-    pass
+    from collections import Counter
+
+    summary = {
+        "total_files": len(doc_records),
+        "status_counts": {},
+        "doc_type_counts": {},
+        "errors": [],
+        "warnings": []
+    }
+
+    # Count by status
+    status_counts = Counter(record.status.value for record in doc_records)
+    summary["status_counts"] = dict(status_counts)
+
+    # Count by doc_type
+    doc_type_counts = Counter(
+        record.doc_type.value for record in doc_records if record.doc_type
+    )
+    summary["doc_type_counts"] = dict(doc_type_counts)
+
+    # Collect errors and warnings
+    for record in doc_records:
+        if record.status == FileStatus.INVALID:
+            summary["errors"].append({
+                "filename": record.filename,
+                "message": record.error_message
+            })
+        elif record.error_message:  # Has warning but not invalid
+            summary["warnings"].append({
+                "filename": record.filename,
+                "message": record.error_message
+            })
+
+    return summary

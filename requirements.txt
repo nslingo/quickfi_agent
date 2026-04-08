@@ -4,9 +4,17 @@ PyMuPDF             # Fallback PDF extraction (import as fitz)
 pypdf               # PDF validation (password check, metadata)
 beautifulsoup4      # HTML parsing
 lxml                # HTML parser backend for BeautifulSoup
+pytesseract         # OCR for image-based PDFs
+pdf2image           # PDF to image conversion for OCR
+Pillow              # Image processing
 
-# Module 2 — Classification
+# Module 2 — Classification (Keyword-based)
 # No additional dependencies — uses standard library + models above
+
+# Module 7 — LLM Integration
+anthropic>=0.18.0   # Claude API client
+openai>=1.0.0       # Optional: OpenAI embeddings (recommended)
+sentence-transformers>=2.2.0  # Optional: Local embeddings fallback
 
 # Shared / Utilities
 python-dotenv       # Environment variable management

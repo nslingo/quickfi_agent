@@ -16,7 +16,7 @@ Classification flow:
 """
 
 from typing import List
-from src.utils.models import DocumentRecord, DocumentType, FileStatus
+from src.core.utils.models import DocumentRecord, DocumentType, FileStatus
 
 # Minimum confidence score (0.0–1.0) required to assign a type without review
 CONFIDENCE_THRESHOLD = 0.85
@@ -44,13 +44,36 @@ def classify_document(doc_record: DocumentRecord) -> DocumentRecord:
 
     Returns updated DocumentRecord with doc_type, classification_confidence,
     and classification_scores set.
-
-    TODO:
-      - Wire together the functions below in order
-      - Store all per-type scores in doc_record.classification_scores for debugging
-      - Set doc_record.status = INVALID if raw_text is missing
     """
-    pass
+    # Check if raw_text is present
+    if not doc_record.raw_text:
+        doc_record.mark_invalid("No text content found for classification.")
+        return doc_record
+
+    # Step 1: Compute keyword scores
+    raw_scores = compute_keyword_scores(doc_record.raw_text)
+
+    # Step 2: Normalize scores
+    normalized_scores = normalize_scores(raw_scores)
+    doc_record.classification_scores = normalized_scores
+
+    # Step 3: Pick best type
+    best_type, best_score, is_ambiguous, candidates = pick_best_type(normalized_scores)
+
+    # Step 4: If confident, assign and return
+    if not is_ambiguous and best_score >= CONFIDENCE_THRESHOLD:
+        doc_record.doc_type = DocumentType(best_type)
+        doc_record.classification_confidence = best_score
+        return doc_record
+
+    # Step 5: If ambiguous, call LLM fallback
+    doc_record = llm_classify_fallback(doc_record, normalized_scores, candidates)
+
+    # Step 6: If still uncertain, mark as unknown
+    if not doc_record.doc_type or doc_record.classification_confidence < CONFIDENCE_THRESHOLD:
+        doc_record = flag_as_unknown(doc_record, normalized_scores)
+
+    return doc_record
 
 
 def compute_keyword_scores(text: str) -> dict:
@@ -69,15 +92,39 @@ def compute_keyword_scores(text: str) -> dict:
 
     Returns a dict of { doc_type_string: raw_score_float } for all types.
     E.g. { "dnb": 12.5, "paynet": 3.0, "middesk": 1.5, ... }
-
-    TODO:
-      - Import KEYWORD_REGISTRY from keywords.py
-      - Lowercase both text and keywords before matching
-      - Use simple `keyword in text` check (can upgrade to regex later)
-      - Be careful with risk_inform_business vs risk_inform_personal overlap:
-        if "risk inform business report" is found, heavily penalize personal score
     """
-    pass
+    from src.core.modules.classification.keywords import KEYWORD_REGISTRY, HIGH, MEDIUM, LOW
+
+    text_lower = text.lower()
+    scores = {}
+
+    for doc_type, keyword_dict in KEYWORD_REGISTRY.items():
+        score = 0.0
+
+        # High weight keywords
+        for keyword in keyword_dict.get("high_weight", []):
+            if keyword.lower() in text_lower:
+                score += HIGH
+
+        # Medium weight keywords
+        for keyword in keyword_dict.get("medium_weight", []):
+            if keyword.lower() in text_lower:
+                score += MEDIUM
+
+        # Low weight keywords
+        for keyword in keyword_dict.get("low_weight", []):
+            if keyword.lower() in text_lower:
+                score += LOW
+
+        scores[doc_type] = score
+
+    # Handle risk_inform overlap: if "business" is in the document, penalize personal
+    if "risk inform business report" in text_lower:
+        scores["risk_inform_personal"] = max(0, scores.get("risk_inform_personal", 0) - 10.0)
+    elif "risk inform report" in text_lower and "business" not in text_lower:
+        scores["risk_inform_business"] = max(0, scores.get("risk_inform_business", 0) - 5.0)
+
+    return scores
 
 
 def normalize_scores(raw_scores: dict) -> dict:
@@ -91,13 +138,27 @@ def normalize_scores(raw_scores: dict) -> dict:
         raw_scores — Dict of { doc_type_string: raw_score_float }
 
     Returns dict of { doc_type_string: normalized_score_float (0.0–1.0) }
-
-    TODO:
-      - For each type, compute max_possible_score from its keyword weights
-      - Divide raw_score / max_possible_score, cap at 1.0
-      - Handle division-by-zero edge case
     """
-    pass
+    from src.core.modules.classification.keywords import KEYWORD_REGISTRY, HIGH, MEDIUM, LOW
+
+    normalized = {}
+
+    for doc_type, raw_score in raw_scores.items():
+        keyword_dict = KEYWORD_REGISTRY.get(doc_type, {})
+
+        # Calculate max possible score for this type
+        max_score = 0.0
+        max_score += len(keyword_dict.get("high_weight", [])) * HIGH
+        max_score += len(keyword_dict.get("medium_weight", [])) * MEDIUM
+        max_score += len(keyword_dict.get("low_weight", [])) * LOW
+
+        # Normalize
+        if max_score > 0:
+            normalized[doc_type] = min(1.0, raw_score / max_score)
+        else:
+            normalized[doc_type] = 0.0
+
+    return normalized
 
 
 def pick_best_type(normalized_scores: dict) -> tuple:
@@ -112,17 +173,27 @@ def pick_best_type(normalized_scores: dict) -> tuple:
       (best_type: str, best_score: float, is_ambiguous: bool, candidates: list)
 
     Where candidates = list of types within AMBIGUITY_MARGIN of the best score.
-
-    TODO:
-      - Sort scores descending
-      - Check if top score >= CONFIDENCE_THRESHOLD
-      - Check if second score is within AMBIGUITY_MARGIN of top score
-      - Return accordingly
     """
-    pass
+    # Sort by score descending
+    sorted_types = sorted(normalized_scores.items(), key=lambda x: x[1], reverse=True)
+
+    if not sorted_types:
+        return (None, 0.0, False, [])
+
+    best_type, best_score = sorted_types[0]
+
+    # Find all candidates within AMBIGUITY_MARGIN
+    candidates = [best_type]
+    for doc_type, score in sorted_types[1:]:
+        if best_score - score <= AMBIGUITY_MARGIN:
+            candidates.append(doc_type)
+
+    is_ambiguous = len(candidates) > 1 or best_score < CONFIDENCE_THRESHOLD
+
+    return (best_type, best_score, is_ambiguous, candidates)
 
 
-def llm_classify_fallback(doc_record: DocumentRecord, scores: dict) -> DocumentRecord:
+def llm_classify_fallback(doc_record: DocumentRecord, scores: dict, candidates: list) -> DocumentRecord:
     """
     Called when keyword scoring is ambiguous or below confidence threshold.
     Sends the first page of text + top candidate types to the LLM for classification.
@@ -136,17 +207,18 @@ def llm_classify_fallback(doc_record: DocumentRecord, scores: dict) -> DocumentR
     Args:
         doc_record — DocumentRecord with raw_text
         scores     — Current normalized scores dict (for context)
+        candidates — List of candidate types within ambiguity margin
 
     Returns updated DocumentRecord with doc_type and confidence set.
-
-    TODO:
-      - Only send first page / first ~1000 characters of text
-      - Include candidate types and their scores in the prompt
-      - Use Module 7 API integration (llm_client.py) for the actual call
-      - Parse structured JSON response for type + confidence
-      - If LLM returns confidence < CONFIDENCE_THRESHOLD → mark UNKNOWN
     """
-    pass
+    # For now, this is a placeholder - LLM integration will come in Module 7
+    # Just pick the highest scoring candidate as a simple fallback
+    if candidates:
+        best_candidate = candidates[0]
+        doc_record.doc_type = DocumentType(best_candidate)
+        doc_record.classification_confidence = scores.get(best_candidate, 0.0)
+
+    return doc_record
 
 
 def flag_as_unknown(doc_record: DocumentRecord, scores: dict) -> DocumentRecord:
@@ -165,33 +237,45 @@ def flag_as_unknown(doc_record: DocumentRecord, scores: dict) -> DocumentRecord:
         scores     — All per-type confidence scores for transparency
 
     Returns updated DocumentRecord.
-
-    TODO:
-      - Set all fields as described above
-      - The scores dict will be surfaced to the user in Module 9 output
-        so they can manually identify the document
     """
-    pass
+    doc_record.mark_unknown_type(scores)
+    return doc_record
 
 
-def classify_batch(doc_records: List[DocumentRecord]) -> List[DocumentRecord]:
+def classify_batch(doc_records: List[DocumentRecord], use_hybrid: bool = True) -> List[DocumentRecord]:
     """
     Runs classification on a list of DocumentRecords (the full upload batch).
-    Calls classify_document() on each record.
+
+    Can use either:
+      - Hybrid classifier (embedding + keyword + LLM) - recommended
+      - Legacy keyword-only classifier
 
     After all records are classified, calls check_for_type_conflicts() to
     handle cases where the same report type appears more than once.
 
     Args:
         doc_records — List of DocumentRecords from Module 1 with raw_text set
+        use_hybrid — If True, use hybrid classifier; if False, use keyword-only
 
     Returns updated list of DocumentRecords with doc_type set on all.
-
-    TODO:
-      - Iterate and call classify_document() on each
-      - Call check_for_type_conflicts() on the full list after
     """
-    pass
+    if use_hybrid:
+        # Use new hybrid classifier
+        from src.core.modules.classification.hybrid_classifier import classify_document_hybrid
+
+        for record in doc_records:
+            if record.is_processable():
+                classify_document_hybrid(record)
+    else:
+        # Use legacy keyword classifier
+        for record in doc_records:
+            if record.is_processable():
+                classify_document(record)
+
+    # Check for conflicts
+    doc_records = check_for_type_conflicts(doc_records)
+
+    return doc_records
 
 
 def check_for_type_conflicts(doc_records: List[DocumentRecord]) -> List[DocumentRecord]:
@@ -207,11 +291,38 @@ def check_for_type_conflicts(doc_records: List[DocumentRecord]) -> List[Document
         doc_records — Fully classified list of DocumentRecords
 
     Returns updated list with DUPLICATE flags set where appropriate.
-
-    TODO:
-      - Group records by doc_type
-      - For groups with more than one record, compare text similarity
-        (simple hash or length comparison is fine for MVP)
-      - Update status and error_message accordingly
     """
-    pass
+    import hashlib
+
+    seen_types = {}
+
+    for record in doc_records:
+        if not record.doc_type or record.doc_type == DocumentType.UNKNOWN:
+            continue
+
+        doc_type_str = record.doc_type.value
+
+        # Create content hash
+        content_hash = None
+        if record.raw_text:
+            content_hash = hashlib.md5(record.raw_text.encode()).hexdigest()
+
+        if doc_type_str not in seen_types:
+            seen_types[doc_type_str] = [(record, content_hash)]
+        else:
+            # Found duplicate type
+            first_record, first_hash = seen_types[doc_type_str][0]
+
+            if content_hash and first_hash and content_hash == first_hash:
+                # Exact duplicate
+                from src.core.utils.models import FileStatus
+                record.status = FileStatus.DUPLICATE
+                record.error_message = f"Duplicate {doc_type_str} report detected (identical content)."
+            else:
+                # Same type, different content
+                record.error_message = f"Multiple {doc_type_str} reports uploaded with different content. Please review."
+                first_record.error_message = f"Multiple {doc_type_str} reports uploaded with different content. Please review."
+
+            seen_types[doc_type_str].append((record, content_hash))
+
+    return doc_records
