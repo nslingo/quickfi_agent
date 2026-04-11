@@ -25,7 +25,20 @@ def calculate_similarity(str1: str, str2: str) -> float:
         - Convert distance to similarity score: 1 - (distance / max_len)
         - Return score between 0.0 and 1.0
     """
-    raise NotImplementedError("TODO: Implement calculate_similarity")
+    #lowercase
+    s1 = " ".join(str1.lower().split())
+    s2 = " ".join(str2.lower().split())
+
+    # If both empty, then they match
+    if not s1 and not s2:
+        return 1.0
+
+    distance = levenshtein_distance(s1, s2)
+    max_len = max(len(s1), len(s2))
+
+    score = 1 - (distance / max_len)
+    
+    return max(0.0, min(1.0, score))
 
 
 def levenshtein_distance(str1: str, str2: str) -> int:
@@ -46,7 +59,32 @@ def levenshtein_distance(str1: str, str2: str) -> int:
 
     Reference: https://en.wikipedia.org/wiki/Levenshtein_distance
     """
-    raise NotImplementedError("TODO: Implement levenshtein_distance")
+    m, n = len(str1), len(str2)
+
+    # DP 
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+
+    # Set up base cases
+    for i in range(m + 1):
+        dp[i][0] = i 
+    for j in range(n + 1):
+        dp[0][j] = j  
+
+
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if str1[i - 1] == str2[j - 1]:
+                cost = 0
+            else:
+                cost = 1
+
+            dp[i][j] = min(
+                dp[i - 1][j] + 1,        # deletion
+                dp[i][j - 1] + 1,        # insertion
+                dp[i - 1][j - 1] + cost  # substitution
+            )
+
+    return dp[m][n]
 
 
 def normalize_text(text: str) -> str:
