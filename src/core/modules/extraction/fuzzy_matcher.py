@@ -164,7 +164,37 @@ def normalize_address(address: str) -> str:
         - Remove extra whitespace
         - Handle common variations (North vs N, etc.)
     """
-    raise NotImplementedError("TODO: Implement normalize_address")
+import re
+
+def normalize_address(address: str) -> str:
+    address = address.lower()
+
+    # common abbreviation mapping
+    replacements = {
+        r"\bstreet\b": "st",
+        r"\bavenue\b": "ave",
+        r"\broad\b": "rd",
+        r"\bdrive\b": "dr",
+        r"\blane\b": "ln",
+        r"\bnorth\b": "n",
+        r"\bsouth\b": "s",
+        r"\beast\b": "e",
+        r"\bwest\b": "w",
+    }
+
+    for pattern, repl in replacements.items():
+        address = re.sub(pattern, repl, address)
+
+    # remove apartment/unit numbers
+    address = re.sub(r"\b(apt|unit|suite|ste)\s*\w+\b", "", address)
+
+    # remove punctuation
+    address = re.sub(r"[^\w\s]", "", address)
+
+    # normalize whitespace
+    address = " ".join(address.split())
+
+    return address.strip()
 
 
 def detect_common_ocr_errors(text: str) -> str:
