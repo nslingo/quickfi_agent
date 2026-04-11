@@ -128,7 +128,23 @@ def normalize_name(name: str) -> str:
         - Standardize middle initials
         - Remove extra whitespace
     """
-    raise NotImplementedError("TODO: Implement normalize_name")
+    name = name.lower()
+
+    # remove titles
+    titles = r"\b(mr|mrs|ms|dr|prof|miss)\.?\s+"
+    name = re.sub(titles, "", name)
+
+    # remove suffixes
+    suffixes = r"\b(jr|sr|ii|iii|iv)\b\.?"
+    name = re.sub(suffixes, "", name)
+
+    # remove punctuation
+    name = re.sub(r"[^\w\s]", "", name)
+
+    name = " ".join(name.split())
+
+    return name.strip()
+
 
 
 def normalize_address(address: str) -> str:
