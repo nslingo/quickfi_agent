@@ -155,10 +155,62 @@ def print_results(doc_records, summary):
             if matches:
                 print(f"   Matching keywords: {', '.join(matches)}")
 
+        if record.application_profile is not None:
+            print_extraction_results(record.application_profile)
+
         if record.error_message:
             print(f"   ⚠️  Message: {record.error_message}")
 
     print("\n" + "="*80)
+
+
+def print_extraction_results(profile) -> None:
+    """
+    Prints extracted fields from an ApplicationProfile.
+    Called for CREDIT_APPLICATION records once Module 3 is implemented.
+    """
+    print(f"   Extracted Credit Application Data:")
+
+    # Business
+    b = profile.business
+    print(f"      Business:")
+    print(f"         Legal name:    {b.legal_name.value or 'N/A'}  [{b.legal_name.validation_status}]")
+    print(f"         EIN:           {b.ein.value or 'N/A'}  [{b.ein.validation_status}]")
+    print(f"         Business type: {b.business_type.value or 'N/A'}")
+    print(f"         Years in biz:  {b.years_in_business.value or 'N/A'}")
+
+    # Applicant
+    a = profile.applicant
+    print(f"      Applicant:")
+    print(f"         Name:  {a.full_name.value or 'N/A'}  [{a.full_name.validation_status}]")
+    print(f"         SSN:   {'***-**-****' if a.ssn.value else 'N/A'}  [{a.ssn.validation_status}]")
+    print(f"         DOB:   {a.dob.value or 'N/A'}")
+
+    # Transaction
+    t = profile.transaction
+    print(f"      Transaction:")
+    print(f"         Equipment:  {t.equipment_type.value or 'N/A'}")
+    print(f"         Cost:       {t.equipment_cost.value or 'N/A'}")
+    print(f"         Financing:  {t.financing_amount.value or 'N/A'}")
+
+    # Guarantors
+    if profile.guarantor_present:
+        print(f"      Guarantors ({len(profile.guarantors)}):")
+        for g in profile.guarantors:
+            marker = " (also applicant)" if profile.applicant_is_guarantor else ""
+            print(f"         - {g.full_name.value or 'N/A'}{marker}")
+    else:
+        print(f"      Guarantors: none")
+
+    # Critical errors and warnings
+    if profile.has_critical_errors:
+        print(f"      Critical errors:")
+        for err in profile.critical_errors:
+            print(f"         - {err}")
+    if profile.warnings:
+        print(f"      Warnings:")
+        for w in profile.warnings:
+            print(f"         - {w}")
 
 
 def main():

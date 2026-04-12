@@ -15,7 +15,7 @@ but continues processing other records in the batch.
 """
 
 from typing import List
-from src.core.utils.models import DocumentRecord, FileStatus
+from src.core.utils.models import DocumentRecord, DocumentType, FileStatus
 
 
 def run_pipeline(files: list) -> List[DocumentRecord]:
@@ -25,11 +25,12 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
     DocumentRecords with all fields populated.
 
     Current steps:
-      1. handle_upload()         — assign IDs, detect types, store temporarily
-      2. validate_file()         — check each file for corruption/empty/password
-      3. route_to_parser()       — extract text from each valid file
-      4. classify_batch()        — classify each file's report type
-      5. check_for_duplicates()  — flag duplicate report types
+      1. handle_upload()              — assign IDs, detect types, store temporarily
+      2. validate_file()              — check each file for corruption/empty/password
+      3. route_to_parser()            — extract text from each valid file
+      4. classify_batch()             — classify each file's report type
+      5. extract_credit_application() — extract structured fields from credit apps
+      6. check_for_duplicates()       — flag duplicate report types
 
     Args:
         files — List of raw uploaded file objects from the web framework
@@ -40,6 +41,7 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
     from src.core.modules.ingestion.validator import validate_file
     from src.core.modules.ingestion.uploader import route_to_parser
     from src.core.modules.classification.classifier import classify_batch
+    from src.core.modules.extraction.extractor import extract_credit_application
     from src.core.modules.ingestion.uploader import check_for_duplicates
 
     # Step 1: Handle upload (creates DocumentRecords)
@@ -62,7 +64,29 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
     if valid_records:
         classify_batch(valid_records)
 
-    # Step 5: Check for duplicates across all classified records
+    # Step 5: Extract structured data from Credit Applications
+
+    for record in valid_records:
+        if record.doc_type == DocumentType.CREDIT_APPLICATION:
+            file_path = record.metadata.get('file_path', '') or None
+            try:
+                profile = extract_credit_application(
+                    doc_id=record.doc_id,
+                    filename=record.filename,
+                    raw_text=record.raw_text,
+                    pdf_path=file_path,
+                )
+                record.application_profile = profile
+
+                if profile.has_critical_errors:
+                    record.mark_invalid(
+                        "Credit application is missing critical fields: "
+                        + "; ".join(profile.critical_errors)
+                    )
+            except NotImplementedError:
+                pass  # Module 3 not yet implemented
+
+    # Step 6: Check for duplicates across all classified records
     doc_records = check_for_duplicates(doc_records, [])
 
     return doc_records
