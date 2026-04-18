@@ -9,7 +9,8 @@ from typing import List, Tuple
 from src.core.modules.extraction.models import (
     ApplicationProfile, FieldExtraction
 )
-
+from datetime import datetime
+import re
 
 def validate_application_data(profile: ApplicationProfile) -> ApplicationProfile:
     """
@@ -29,7 +30,16 @@ def validate_application_data(profile: ApplicationProfile) -> ApplicationProfile
         - Populate has_critical_errors, critical_errors, warnings
         - Update each FieldExtraction's validation_status
     """
-    raise NotImplementedError("TODO: Implement validate_application_data")
+    critical_errors = check_critical_fields(profile)
+    profile.critical_errors = critical_errors
+    profile.has_critical_errors = len(critical_errors) > 0
+
+    warnings = []
+    warnings.extend(validate_field_formats(profile))
+    warnings.extend(check_cross_field_consistency(profile))
+    profile.warnings = warnings
+
+    return profile
 
 
 def check_critical_fields(profile: ApplicationProfile) -> List[str]:
@@ -53,7 +63,29 @@ def check_critical_fields(profile: ApplicationProfile) -> List[str]:
         - Check applicant.ssn is present and valid format
         - Return error messages for each missing/invalid critical field
     """
-    raise NotImplementedError("TODO: Implement check_critical_fields")
+    errors = []
+
+    if not profile.business.legal_name.value:
+        errors.append("Critical field missing: Business legal name.")
+    
+    if not profile.business.ein.value:
+        errors.append("Critical field missing: Business EIN.")
+    else:
+        valid, msg = validate_ein_format(profile.business.ein.value)
+        if not valid:
+            errors.append(f"Critical field invalid: EIN — {msg}")
+
+    if not profile.applicant.full_name.value:
+        errors.append("Critical field missing: Applicant full name.")
+    
+    if not profile.applicant.ssn.value:
+        errors.append("Critical field missing: Applicant SSN.")
+    else:
+        valid, msg = validate_ssn_format(profile.applicant.ssn.value)
+        if not valid:
+            errors.append(f"Critical field invalid: SSN — {msg}")
+
+    return errors
 
 
 def validate_field_formats(profile: ApplicationProfile) -> List[str]:
@@ -75,7 +107,52 @@ def validate_field_formats(profile: ApplicationProfile) -> List[str]:
         - Validate currency amounts are positive
         - Return warnings for invalid formats
     """
-    raise NotImplementedError("TODO: Implement validate_field_formats")
+    warnings = []
+
+    def warn(valid, msg):
+        if not valid:
+            warnings.append(msg)
+
+    # SSN (applicant)
+    if profile.applicant.ssn.value:
+        valid, msg = validate_ssn_format(profile.applicant.ssn.value)
+        warn(valid, f"Applicant SSN: {msg}")
+
+    # EIN
+    if profile.business.ein.value:
+        valid, msg = validate_ein_format(profile.business.ein.value)
+        warn(valid, f"Business EIN: {msg}")
+
+    # Emails
+    for label, field in [
+        ("Applicant email", profile.applicant.email),
+        ("Business email", profile.business.email),
+        ("Dealer email", profile.dealer.email),
+    ]:
+        if field.value:
+            valid, msg = validate_email_format(field.value)
+            warn(valid, f"{label}: {msg}")
+
+    # Phones
+    for label, field in [
+        ("Applicant phone", profile.applicant.phone),
+        ("Business phone", profile.business.phone),
+        ("Dealer phone", profile.dealer.phone),
+    ]:
+        if field.value:
+            valid, msg = validate_phone_format(field.value)
+            warn(valid, f"{label}: {msg}")
+
+    # Dates
+    for label, field in [
+        ("Applicant DOB", profile.applicant.dob),
+        ("Signature date", profile.signature.signature_date),
+    ]:
+        if field.value:
+            valid, msg = validate_date_format(field.value, label)
+            warn(valid, msg)
+
+    return warnings
 
 
 def check_cross_field_consistency(profile: ApplicationProfile) -> List[str]:
@@ -96,7 +173,44 @@ def check_cross_field_consistency(profile: ApplicationProfile) -> List[str]:
         - Check years_in_business is reasonable
         - Return warnings for inconsistencies
     """
-    raise NotImplementedError("TODO: Implement check_cross_field_consistency")
+    warnings = []
+
+    try:
+        financing = float(profile.transaction.financing_amount.value.replace(",", "").replace("$", ""))
+        cost = float(profile.transaction.equipment_cost.value.replace(",", "").replace("$", ""))
+        if financing > cost:
+            warnings.append("Financing amount exceeds equipment cost.")
+    except (ValueError, AttributeError, TypeError):
+        pass
+
+    try:
+        total_ownership = sum(
+            float(g.ownership_percent.value.replace("%", "").strip())
+            for g in profile.guarantors
+            if g.ownership_percent.value
+        )
+        if total_ownership > 100:
+            warnings.append(f"Total guarantor ownership ({total_ownership}%) exceeds 100%.")
+    except (ValueError, AttributeError, TypeError):
+        pass
+
+    if profile.signature.signature_date.value and profile.applicant.dob.value:
+        try:
+            formats = ["%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y"]
+            sig_date = dob_date = None
+            for fmt in formats:
+                try:
+                    sig_date = datetime.strptime(profile.signature.signature_date.value, fmt)
+                    dob_date = datetime.strptime(profile.applicant.dob.value, fmt)
+                    break
+                except ValueError:
+                    continue
+            if sig_date and dob_date and sig_date <= dob_date:
+                warnings.append("Signature date is not after applicant date of birth.")
+        except Exception:
+            pass
+
+    return warnings
 
 
 def detect_typos_and_suggest_corrections(
@@ -184,7 +298,22 @@ def validate_ssn_format(ssn: str) -> Tuple[bool, str]:
         - Return (True, "") if valid
         - Return (False, error_msg) if invalid
     """
-    raise NotImplementedError("TODO: Implement validate_ssn_format")
+    if not ssn:
+        return (False, "SSN is missing.")
+    
+    cleaned = ssn.replace("-", "").strip()
+    
+    if not re.fullmatch(r"\d{9}", cleaned):
+        return (False, "SSN must be in format XXX-XX-XXXX.")
+    
+    fake_ssns = {"000000000", "123456789", "111111111"}
+    if cleaned in fake_ssns:
+        return (False, "SSN appears to be invalid or fake.")
+    
+    if cleaned[:3] in {"000", "666"} or 900 <= int(cleaned[:3]) <= 999:
+        return (False, "SSN has an invalid area number.")
+    
+    return (True, "")
 
 
 def validate_ein_format(ein: str) -> Tuple[bool, str]:
@@ -203,7 +332,20 @@ def validate_ein_format(ein: str) -> Tuple[bool, str]:
         - Return (True, "") if valid
         - Return (False, error_msg) if invalid
     """
-    raise NotImplementedError("TODO: Implement validate_ein_format")
+    if not ein:
+        return (False, "EIN is missing.")
+    
+    cleaned = ein.replace("-", "").strip()
+    
+    if not re.fullmatch(r"\d{9}", cleaned):
+        return (False, "EIN must be in format XX-XXXXXXX.")
+    
+    prefix = int(cleaned[:2])
+    invalid_prefixes = {0, 7, 8, 9}
+    if prefix in invalid_prefixes:
+        return (False, f"EIN has an invalid prefix: {cleaned[:2]}.")
+    
+    return (True, "")
 
 
 def validate_date_format(date_str: str, field_name: str) -> Tuple[bool, str]:
@@ -225,7 +367,28 @@ def validate_date_format(date_str: str, field_name: str) -> Tuple[bool, str]:
         - Return (True, "") if valid
         - Return (False, error_msg) if invalid
     """
-    raise NotImplementedError("TODO: Implement validate_date_format")
+    if not date_str:
+        return (False, f"{field_name} is missing.")
+    
+    formats = ["%m/%d/%Y", "%Y-%m-%d", "%m-%d-%Y", "%d/%m/%Y"]
+    parsed = None
+    for fmt in formats:
+        try:
+            parsed = datetime.strptime(date_str.strip(), fmt)
+            break
+        except ValueError:
+            continue
+    
+    if not parsed:
+        return (False, f"{field_name} could not be parsed as a valid date.")
+    
+    today = datetime.today()
+    if parsed.year < 1900:
+        return (False, f"{field_name} is before 1900, which is not valid.")
+    if parsed > today:
+        return (False, f"{field_name} cannot be in the future.")
+    
+    return (True, "")
 
 
 def validate_email_format(email: str) -> Tuple[bool, str]:
@@ -245,7 +408,14 @@ def validate_email_format(email: str) -> Tuple[bool, str]:
         - Return (True, "") if valid
         - Return (False, error_msg) if invalid
     """
-    raise NotImplementedError("TODO: Implement validate_email_format")
+    if not email:
+        return (False, "Email is missing.")
+    
+    pattern = r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$"
+    if not re.fullmatch(pattern, email.strip()):
+        return (False, f"'{email}' is not a valid email address.")
+    
+    return (True, "")
 
 
 def validate_phone_format(phone: str) -> Tuple[bool, str]:
@@ -265,4 +435,15 @@ def validate_phone_format(phone: str) -> Tuple[bool, str]:
         - Return (True, "") if valid
         - Return (False, error_msg) if invalid
     """
-    raise NotImplementedError("TODO: Implement validate_phone_format")
+    if not phone:
+        return (False, "Phone number is missing.")
+    
+    cleaned = re.sub(r"[\s\-().+]", "", phone)
+    
+    if not re.fullmatch(r"\d{10}", cleaned):
+        return (False, "Phone number must be 10 digits.")
+    
+    if cleaned[:3] in {"000", "999"}:
+        return (False, "Phone number has an invalid area code.")
+    
+    return (True, "")
