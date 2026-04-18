@@ -7,7 +7,7 @@ rather than defining their own structures.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 from enum import Enum
 
 
@@ -110,6 +110,8 @@ class DocumentRecord:
     classification_scores: dict               = field(default_factory=dict)
     error_message: Optional[str]              = None
     metadata: dict                            = field(default_factory=dict)
+    # Typed as Any for now to avoid a hard dependency between utils and the extraction submodule...?
+    application_profile: Optional[Any]        = None
 
 
     def is_processable(self) -> bool:
