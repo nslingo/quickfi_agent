@@ -5,13 +5,33 @@ Extracts structured data from Credit Application PDFs using pattern matching,
 OCR, and optional LLM-based extraction for complex fields.
 """
 
-from typing import Dict, List, Optional
+import re
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Dict, List, Optional, Tuple
+
 from src.core.modules.extraction.models import (
     ApplicationProfile, DealerInfo, BusinessInfo, ApplicantInfo,
     TransactionInfo, GuarantorInfo, SignatureInfo, FieldExtraction
 )
-from datetime import datetime
 import uuid
+
+# Valid IRS EIN prefixes
+_VALID_EIN_PREFIXES = frozenset({
+    "01", "02", "03", "04", "05", "06",
+    "10", "11", "12", "13", "14", "15", "16",
+    "20", "21", "22", "23", "24", "25", "26", "27",
+    "30", "31", "32", "33", "34", "35", "36", "37", "38", "39",
+    "40", "41", "42", "43", "44", "45", "46", "47", "48",
+    "50", "51", "52", "53", "54", "55", "56", "57", "58", "59",
+    "60", "61", "62", "63", "64", "65", "66", "67", "68",
+    "71", "72", "73", "74", "75", "76", "77",
+    "80", "81", "82", "83", "84", "85", "86", "87", "88",
+    "90", "91", "92", "93", "94", "95", "98", "99",
+})
+
+# OCR common character-to-digit substitutions
+_OCR_DIGIT_MAP = str.maketrans("OoIl|[]", "00111  ")
 
 
 def extract_credit_application(
@@ -234,7 +254,44 @@ def extract_field_with_pattern(
         - Trim whitespace from extracted value
         - Set source_page and source_position
     """
-    raise NotImplementedError("TODO: Implement extract_field_with_pattern")
+    if not text or not patterns:
+        return FieldExtraction(
+            value=None, confidence=0.0, source_page=page_num,
+            is_critical=is_critical, validation_status="missing",
+            validation_message=f"No match for {field_name}",
+        )
+
+    for i, pattern in enumerate(patterns):
+        try:
+            rx = re.compile(pattern, re.IGNORECASE | re.MULTILINE | re.DOTALL)
+        except re.error:
+            continue
+        m = rx.search(text)
+        if not m:
+            continue
+        if m.lastindex:
+            val = m.group(1).strip()
+            span = m.span(1)
+        else:
+            val = m.group(0).strip()
+            span = m.span(0)
+        if not val:
+            continue
+        confidence = 1.0 if m.lastindex else 0.9
+        return FieldExtraction(
+            value=val,
+            confidence=confidence,
+            source_page=page_num,
+            source_position=f"{span[0]}:{span[1]}",
+            is_critical=is_critical,
+            validation_status="valid",
+        )
+
+    return FieldExtraction(
+        value=None, confidence=0.0, source_page=page_num,
+        is_critical=is_critical, validation_status="missing",
+        validation_message=f"No match for {field_name}",
+    )
 
 
 def extract_ssn(text: str, section_name: str = "applicant") -> FieldExtraction:
@@ -255,7 +312,88 @@ def extract_ssn(text: str, section_name: str = "applicant") -> FieldExtraction:
         - Redact in logs for security
         - Mark as critical field
     """
-    raise NotImplementedError("TODO: Implement extract_ssn")
+    if not text:
+        return FieldExtraction(
+            value=None, confidence=0.0, is_critical=True,
+            validation_status="missing",
+            validation_message=f"No SSN found in {section_name}",
+        )
+
+    def _ssn_groups_valid(area, group, serial):
+        if area == "000" or group == "00" or serial == "0000":
+            return False
+        if area == "666" or area.startswith("9"):
+            return False
+        if area == "078" and group == "05" and serial == "1120":
+            return False
+        if area == "219" and group == "09" and serial == "9999":
+            return False
+        return True
+
+    def _normalize_ssn(digits):
+        if len(digits) != 9 or not digits.isdigit():
+            return None
+        a, g, s = digits[:3], digits[3:5], digits[5:]
+        if not _ssn_groups_valid(a, g, s):
+            return None
+        return f"{a}-{g}-{s}"
+
+    ssn_patterns = [
+        (re.compile(r"\b(\d{3})[-\s./](\d{2})[-\s./](\d{4})\b"), 1.0),
+        (re.compile(r"\b(\d{9})\b"), 0.8),
+    ]
+
+    best = None
+    for rx, base_conf in ssn_patterns:
+        for m in rx.finditer(text):
+            if m.lastindex == 3:
+                digits = m.group(1) + m.group(2) + m.group(3)
+            else:
+                digits = m.group(1)
+            span = m.span(0)
+            conf = base_conf
+            status = "valid"
+            msg = None
+
+            normalized = _normalize_ssn(digits)
+
+            # Try OCR correction if direct normalization fails
+            if normalized is None:
+                cleaned = re.sub(r"\D", "", digits.translate(_OCR_DIGIT_MAP))
+                if len(cleaned) == 9:
+                    normalized = _normalize_ssn(cleaned)
+                    if normalized:
+                        conf = min(0.85, base_conf * 0.8)
+                        status = "suspicious"
+                        msg = "Possible OCR correction applied"
+
+            if normalized is None:
+                if digits in ("000000000", "123456789"):
+                    return FieldExtraction(
+                        value=None, confidence=0.0,
+                        source_position=f"{span[0]}:{span[1]}",
+                        is_critical=True, validation_status="invalid",
+                        validation_message=f"Placeholder SSN in {section_name}",
+                    )
+                continue
+
+            fe = FieldExtraction(
+                value=normalized, confidence=conf,
+                source_position=f"{span[0]}:{span[1]}",
+                is_critical=True, validation_status=status,
+                validation_message=msg,
+            )
+            if best is None or conf > best.confidence:
+                best = fe
+
+    if best:
+        return best
+
+    return FieldExtraction(
+        value=None, confidence=0.0, is_critical=True,
+        validation_status="missing",
+        validation_message=f"No valid SSN found in {section_name}",
+    )
 
 
 def extract_ein(text: str) -> FieldExtraction:
@@ -273,7 +411,59 @@ def extract_ein(text: str) -> FieldExtraction:
         - Validate format (first 2 digits valid range)
         - Mark as critical field
     """
-    raise NotImplementedError("TODO: Implement extract_ein")
+    if not text:
+        return FieldExtraction(
+            value=None, confidence=0.0, is_critical=True,
+            validation_status="missing",
+            validation_message="No EIN found",
+        )
+
+    def _ein_valid(prefix, serial):
+        if not prefix.isdigit() or not serial.isdigit():
+            return False
+        if prefix not in _VALID_EIN_PREFIXES:
+            return False
+        if serial == "0000000":
+            return False
+        return True
+
+    rx = re.compile(r"\b(\d{2})[-\s]?(\d{7})\b")
+    best = None
+
+    for m in rx.finditer(text):
+        prefix, serial = m.group(1), m.group(2)
+        span = m.span(0)
+        conf = 1.0 if ("-" in m.group(0) or " " in m.group(0)) else 0.85
+
+        if not _ein_valid(prefix, serial):
+            cleaned = re.sub(r"\D", "", (prefix + serial).translate(_OCR_DIGIT_MAP))
+            if len(cleaned) == 9:
+                p2, s2 = cleaned[:2], cleaned[2:]
+                if _ein_valid(p2, s2):
+                    prefix, serial = p2, s2
+                    conf = min(0.8, conf * 0.85)
+                else:
+                    continue
+            else:
+                continue
+
+        value = f"{prefix}-{serial}"
+        fe = FieldExtraction(
+            value=value, confidence=conf,
+            source_position=f"{span[0]}:{span[1]}",
+            is_critical=True, validation_status="valid",
+        )
+        if best is None or conf > best.confidence:
+            best = fe
+
+    if best:
+        return best
+
+    return FieldExtraction(
+        value=None, confidence=0.0, is_critical=True,
+        validation_status="invalid",
+        validation_message="No EIN with valid IRS prefix found",
+    )
 
 
 def extract_date(text: str, field_name: str) -> FieldExtraction:
@@ -293,7 +483,75 @@ def extract_date(text: str, field_name: str) -> FieldExtraction:
         - Validate date is realistic (not future for DOB, not too old, etc.)
         - Handle common OCR errors in dates (O vs 0, l vs 1)
     """
-    raise NotImplementedError("TODO: Implement extract_date")
+    if not text:
+        return FieldExtraction(
+            value=None, confidence=0.0,
+            validation_status="missing",
+            validation_message=f"No date found for {field_name}",
+        )
+
+    date_formats = (
+        "%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y", "%m-%d-%y",
+        "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y",
+        "%b %d, %Y", "%b %d %Y", "%B %d, %Y", "%B %d %Y",
+        "%d-%b-%Y", "%d %b %Y",
+    )
+
+    date_re = re.compile(
+        r"\b("
+        r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|"
+        r"\d{4}-\d{1,2}-\d{1,2}|"
+        r"[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|"
+        r"\d{1,2}[-\s][A-Za-z]{3,9}[-\s]\d{2,4}"
+        r")\b"
+    )
+
+    for m in date_re.finditer(text):
+        raw = m.group(1).strip()
+        token = raw.translate(_OCR_DIGIT_MAP).strip()
+        span = m.span(1)
+
+        for fmt in date_formats:
+            try:
+                dt = datetime.strptime(token, fmt)
+                if dt.year < 1950 and "%y" in fmt:
+                    dt = dt.replace(year=dt.year + 100)
+                iso = dt.date().isoformat()
+
+                conf = 0.95 if fmt.startswith("%d/") else 1.0
+                status = "valid"
+                msg = None
+
+                if fmt.startswith("%d/"):
+                    msg = "Ambiguous d/m vs m/d format"
+
+                today = datetime.now().date()
+                parsed = dt.date()
+                low = field_name.lower()
+                if "dob" in low or "birth" in low:
+                    if parsed > today:
+                        status = "invalid"
+                        msg = "DOB cannot be in the future"
+                        conf *= 0.7
+                    elif (today.year - parsed.year) > 120:
+                        status = "suspicious"
+                        msg = "DOB over 120 years ago"
+                        conf *= 0.7
+
+                return FieldExtraction(
+                    value=iso, confidence=conf,
+                    source_position=f"{span[0]}:{span[1]}",
+                    validation_status=status,
+                    validation_message=msg,
+                )
+            except ValueError:
+                continue
+
+    return FieldExtraction(
+        value=None, confidence=0.0,
+        validation_status="missing",
+        validation_message=f"No parseable date for {field_name}",
+    )
 
 
 def extract_currency(text: str, field_name: str) -> FieldExtraction:
@@ -314,7 +572,48 @@ def extract_currency(text: str, field_name: str) -> FieldExtraction:
         - Validate is positive number
         - Store as string to preserve precision
     """
-    raise NotImplementedError("TODO: Implement extract_currency")
+    if not text:
+        return FieldExtraction(
+            value=None, confidence=0.0,
+            validation_status="missing",
+            validation_message=f"No currency found for {field_name}",
+        )
+
+    cur_re = re.compile(
+        r"(?P<sign>-?)\s*(?P<sym>\$?)\s*(?P<num>\d[\d,]*(?:\.\d{1,2})?|\d+\.\d{2})\b"
+    )
+
+    for m in cur_re.finditer(text):
+        sign = "-" if m.group("sign") else ""
+        num = m.group("num").replace(",", "")
+        if "." not in num:
+            num += ".00"
+        try:
+            dec = Decimal(sign + num)
+        except InvalidOperation:
+            continue
+
+        has_dollar = m.group("sym") == "$"
+        has_comma = "," in m.group("num")
+        intpart = num.split(".")[0]
+        if not has_dollar and not has_comma and len(intpart) < 3:
+            continue
+        if dec < 0:
+            continue
+
+        span = m.span(0)
+        return FieldExtraction(
+            value=format(dec, "f"),
+            confidence=1.0 if has_dollar else 0.75,
+            source_position=f"{span[0]}:{span[1]}",
+            validation_status="valid",
+        )
+
+    return FieldExtraction(
+        value=None, confidence=0.0,
+        validation_status="missing",
+        validation_message=f"No currency found for {field_name}",
+    )
 
 
 def extract_phone(text: str, field_name: str) -> FieldExtraction:
@@ -333,7 +632,37 @@ def extract_phone(text: str, field_name: str) -> FieldExtraction:
         - Normalize to standard format
         - Validate length (10 digits for US)
     """
-    raise NotImplementedError("TODO: Implement extract_phone")
+    if not text:
+        return FieldExtraction(
+            value=None, confidence=0.0,
+            validation_status="missing",
+            validation_message=f"No phone found for {field_name}",
+        )
+
+    phone_re = re.compile(
+        r"(?:\+?\s*1[-.\s)]?)?"
+        r"(?:\(\s*(\d{3})\s*\)|(\d{3}))[-.\s)]?"
+        r"(\d{3})[-.\s]?(\d{4})\b"
+    )
+
+    for m in phone_re.finditer(text):
+        area = m.group(1) or m.group(2)
+        digits = area + m.group(3) + m.group(4)
+        if len(digits) != 10 or digits[0] in "01":
+            continue
+        span = m.span(0)
+        return FieldExtraction(
+            value=digits,
+            confidence=1.0,
+            source_position=f"{span[0]}:{span[1]}",
+            validation_status="valid",
+        )
+
+    return FieldExtraction(
+        value=None, confidence=0.0,
+        validation_status="missing",
+        validation_message=f"No valid US phone for {field_name}",
+    )
 
 
 def extract_email(text: str, field_name: str) -> FieldExtraction:
@@ -353,4 +682,36 @@ def extract_email(text: str, field_name: str) -> FieldExtraction:
         - Convert to lowercase
         - Handle OCR errors (common substitutions)
     """
-    raise NotImplementedError("TODO: Implement extract_email")
+    if not text:
+        return FieldExtraction(
+            value=None, confidence=0.0,
+            validation_status="missing",
+            validation_message=f"No email found for {field_name}",
+        )
+
+    email_re = re.compile(
+        r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        re.IGNORECASE,
+    )
+
+    for m in email_re.finditer(text):
+        raw = m.group(0)
+        lower = raw.lower()
+        local, _, domain = lower.partition("@")
+        if not local or not domain or ".." in local:
+            continue
+        if local[0] in ".@" or local[-1] in ".@":
+            continue
+        span = m.span(0)
+        return FieldExtraction(
+            value=lower,
+            confidence=1.0,
+            source_position=f"{span[0]}:{span[1]}",
+            validation_status="valid",
+        )
+
+    return FieldExtraction(
+        value=None, confidence=0.0,
+        validation_status="missing",
+        validation_message=f"No valid email for {field_name}",
+    )
