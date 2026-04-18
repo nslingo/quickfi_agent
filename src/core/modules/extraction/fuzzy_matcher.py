@@ -37,7 +37,7 @@ def calculate_similarity(str1: str, str2: str) -> float:
     max_len = max(len(s1), len(s2))
 
     score = 1 - (distance / max_len)
-    
+
     return max(0.0, min(1.0, score))
 
 
@@ -86,6 +86,8 @@ def levenshtein_distance(str1: str, str2: str) -> int:
 
     return dp[m][n]
 
+import re
+import string
 
 def normalize_text(text: str) -> str:
     """
@@ -103,7 +105,10 @@ def normalize_text(text: str) -> str:
         - Remove punctuation (optional, depending on use case)
         - Trim leading/trailing whitespace
     """
-    raise NotImplementedError("TODO: Implement normalize_text")
+    text = text.lower()
+    text = text.translate(str.maketrans("", "", string.punctuation))
+    text = " ".join(text.split())
+    return text.strip()
 
 
 def normalize_name(name: str) -> str:
@@ -123,7 +128,23 @@ def normalize_name(name: str) -> str:
         - Standardize middle initials
         - Remove extra whitespace
     """
-    raise NotImplementedError("TODO: Implement normalize_name")
+    name = name.lower()
+
+    # remove titles
+    titles = r"\b(mr|mrs|ms|dr|prof|miss)\.?\s+"
+    name = re.sub(titles, "", name)
+
+    # remove suffixes
+    suffixes = r"\b(jr|sr|ii|iii|iv)\b\.?"
+    name = re.sub(suffixes, "", name)
+
+    # remove punctuation
+    name = re.sub(r"[^\w\s]", "", name)
+
+    name = " ".join(name.split())
+
+    return name.strip()
+
 
 
 def normalize_address(address: str) -> str:
@@ -143,7 +164,37 @@ def normalize_address(address: str) -> str:
         - Remove extra whitespace
         - Handle common variations (North vs N, etc.)
     """
-    raise NotImplementedError("TODO: Implement normalize_address")
+import re
+
+def normalize_address(address: str) -> str:
+    address = address.lower()
+
+    # common abbreviation mapping
+    replacements = {
+        r"\bstreet\b": "st",
+        r"\bavenue\b": "ave",
+        r"\broad\b": "rd",
+        r"\bdrive\b": "dr",
+        r"\blane\b": "ln",
+        r"\bnorth\b": "n",
+        r"\bsouth\b": "s",
+        r"\beast\b": "e",
+        r"\bwest\b": "w",
+    }
+
+    for pattern, repl in replacements.items():
+        address = re.sub(pattern, repl, address)
+
+    # remove apartment/unit numbers
+    address = re.sub(r"\b(apt|unit|suite|ste)\s*\w+\b", "", address)
+
+    # remove punctuation
+    address = re.sub(r"[^\w\s]", "", address)
+
+    # normalize whitespace
+    address = " ".join(address.split())
+
+    return address.strip()
 
 
 def detect_common_ocr_errors(text: str) -> str:
