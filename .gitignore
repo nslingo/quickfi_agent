@@ -1,2 +1,21 @@
 # Environment variables
 .env
+
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv/
+
+# Testing
+tests/
+test_files/
+htmlcov/
+.coverage
+.pytest_cache/
+*.pyc
+__pycache__/
+
+# Demo output files
+application_profile.json
+verification_result.json

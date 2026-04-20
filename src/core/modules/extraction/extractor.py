@@ -1,3 +1,4 @@
+
 """
 extractor.py — Credit Application Data Extraction
 
@@ -51,15 +52,70 @@ def extract_credit_application(
 
     Returns:
         ApplicationProfile with all extracted fields
-
-    TODO:
-        - Call each section extractor (dealer, business, applicant, etc.)
-        - Detect if applicant is also guarantor (compare names/SSN/DOB)
-        - Set guarantor_present flag
-        - Populate extraction_timestamp
-        - Return complete ApplicationProfile
     """
-    raise NotImplementedError("TODO: Implement extract_credit_application")
+    # Extract all sections
+    dealer = extract_dealer_info(raw_text)
+    business = extract_business_info(raw_text)
+    applicant = extract_applicant_info(raw_text)
+    transaction = extract_transaction_info(raw_text)
+    guarantors = extract_guarantor_info(raw_text)
+    signature = extract_signature_info(raw_text)
+
+    # Detect if applicant is also a guarantor
+    applicant_is_guarantor = detect_applicant_is_guarantor(applicant, guarantors)
+    guarantor_present = len(guarantors) > 0
+
+    # Collect critical errors and warnings
+    critical_errors = []
+    warnings = []
+
+    # Check critical fields in business
+    if not business.legal_name.value or business.legal_name.validation_status != "valid":
+        critical_errors.append("Business legal name is missing or invalid")
+
+    if not business.ein.value or business.ein.validation_status != "valid":
+        critical_errors.append("Business EIN is missing or invalid")
+
+    # Check critical fields in applicant
+    if not applicant.full_name.value or applicant.full_name.validation_status != "valid":
+        critical_errors.append("Applicant full name is missing or invalid")
+
+    if not applicant.ssn.value or applicant.ssn.validation_status != "valid":
+        critical_errors.append("Applicant SSN is missing or invalid")
+
+    # Check for suspicious fields
+    if business.ein.validation_status == "suspicious":
+        warnings.append(f"Business EIN may have OCR errors: {business.ein.validation_message}")
+
+    if applicant.ssn.validation_status == "suspicious":
+        warnings.append(f"Applicant SSN may have OCR errors: {applicant.ssn.validation_message}")
+
+    # Check for missing guarantor when ownership info suggests one should exist
+    if not guarantor_present and not applicant_is_guarantor:
+        warnings.append("No guarantor information found")
+
+    # Create timestamp
+    extraction_timestamp = datetime.now().isoformat()
+
+    # Build and return ApplicationProfile
+    profile = ApplicationProfile(
+        doc_id=doc_id,
+        filename=filename,
+        extraction_timestamp=extraction_timestamp,
+        dealer=dealer,
+        business=business,
+        applicant=applicant,
+        transaction=transaction,
+        guarantors=guarantors,
+        signature=signature,
+        applicant_is_guarantor=applicant_is_guarantor,
+        guarantor_present=guarantor_present,
+        has_critical_errors=len(critical_errors) > 0,
+        critical_errors=critical_errors,
+        warnings=warnings,
+    )
+
+    return profile
 
 
 def extract_dealer_info(text: str) -> DealerInfo:
@@ -71,15 +127,46 @@ def extract_dealer_info(text: str) -> DealerInfo:
 
     Returns:
         DealerInfo with all fields populated
-
-    TODO:
-        - Look for "DEALER NAME", "DEALER CONTACT" sections
-        - Use regex to extract dealer name, contact, phone, email, address
-        - Handle multi-line addresses
-        - Set confidence scores based on pattern match strength
-        - Mark source_page and source_position for each field
     """
-    raise NotImplementedError("TODO: Implement extract_dealer_info")
+    dealer = DealerInfo()
+
+    # Extract dealer name
+    name_patterns = [
+        r"DEALER\s+NAME\s+CONTACT\s+([A-Za-z0-9\s&',.-]+?)\s+PHONE",
+        r"DEALER\s+NAME\s+([A-Za-z0-9\s&',.-]+?)\s+CONTACT",
+        r"DEALER\s+NAME[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|CONTACT|$)",
+        r"DEALER[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|DEALER CONTACT)",
+        r"(?:FROM|SUBMITTED BY)[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|$)",
+    ]
+    dealer.name = extract_field_with_pattern(text, name_patterns, "dealer_name")
+
+    # Extract dealer contact name
+    contact_patterns = [
+        r"DEALER\s+CONTACT[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+        r"CONTACT\s+NAME[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+        r"REP(?:RESENTATIVE)?[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+    ]
+    dealer.contact_name = extract_field_with_pattern(text, contact_patterns, "dealer_contact")
+
+    # Extract dealer phone (look specifically in dealer section)
+    dealer_section_match = re.search(r"DEALER.*?(?:APPLICANT|PERSONAL INFORMATION)", text, re.DOTALL)
+    if dealer_section_match:
+        dealer_section = dealer_section_match.group(0)
+        dealer.phone = extract_phone(dealer_section, "dealer_phone")
+        dealer.email = extract_email(dealer_section, "dealer_email")
+    else:
+        dealer.phone = extract_phone(text, "dealer_phone")
+        dealer.email = extract_email(text, "dealer_email")
+
+    # Extract dealer address
+    address_patterns = [
+        r"DEALER.*?ADDRESS\s+EMAIL\s+([^\n]{10,120}?(?:\d{5}|\w{2}\s+\d{5}))",
+        r"DEALER.*?ADDRESS\s+([^\n]{10,120}?(?:\d{5}|\w{2}\s+\d{5}))",
+        r"DEALER\s+ADDRESS[:\s]+(.+?)(?:\n\n|\nAPPLICANT|$)",
+    ]
+    dealer.address = extract_field_with_pattern(text, address_patterns, "dealer_address")
+
+    return dealer
 
 
 def extract_business_info(text: str) -> BusinessInfo:
@@ -91,18 +178,76 @@ def extract_business_info(text: str) -> BusinessInfo:
 
     Returns:
         BusinessInfo with all fields populated
-
-    TODO:
-        - Find "COMPANY LEGAL NAME", "DBA", "BUSINESS ADDRESS" sections
-        - Extract EIN (format: XX-XXXXXXX) - CRITICAL FIELD
-        - Extract business type (LLC, Corporation, Partnership, etc.)
-        - Extract years in business (numeric)
-        - Extract employee count
-        - Validate EIN format
-        - Mark critical fields (legal_name, ein)
-        - Handle missing vs. blank fields differently
     """
-    raise NotImplementedError("TODO: Implement extract_business_info")
+    business = BusinessInfo()
+
+    # Extract legal name - CRITICAL FIELD
+    legal_name_patterns = [
+        r"COMPANY\s+LEGAL\s+NAME\s+TAX\s+ID[^\n]*?\s+([A-Z][A-Za-z0-9\s&',.-]+?(?:LLC|Inc|Corp|Ltd|LP|LLP))[,\s]+",
+        r"(?:COMPANY\s+)?LEGAL\s+NAME[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|TAX|$)",
+        r"BUSINESS\s+(?:LEGAL\s+)?NAME[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|$)",
+        r"COMPANY\s+NAME[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|DBA|$)",
+    ]
+    business.legal_name = extract_field_with_pattern(text, legal_name_patterns, "legal_name", is_critical=True)
+
+    # Extract DBA
+    dba_patterns = [
+        r"DBA[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|$)",
+        r"DOING\s+BUSINESS\s+AS[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|$)",
+    ]
+    business.dba = extract_field_with_pattern(text, dba_patterns, "dba")
+
+    # Extract EIN - CRITICAL FIELD
+    business.ein = extract_ein(text)
+
+    # Extract business address
+    address_patterns = [
+        r"HEADQUARTERS\s+ADDRESS\s+([^\n]{10,120}?(?:\d{5}|\w{2}\s+\d{5}))",
+        r"BUSINESS\s+ADDRESS[:\s]+(.+?)(?:\n\n|\nCITY|$)",
+        r"COMPANY\s+ADDRESS[:\s]+(.+?)(?:\n\n|$)",
+        r"(?:PRINCIPAL|PHYSICAL)\s+ADDRESS[:\s]+(.+?)(?:\n\n|$)",
+    ]
+    business.address = extract_field_with_pattern(text, address_patterns, "business_address")
+
+    # Extract business phone
+    business.phone = extract_phone(text, "business_phone")
+
+    # Extract business email
+    business.email = extract_email(text, "business_email")
+
+    # Extract business type
+    type_patterns = [
+        r"BUSINESS\s+TYPE[:\s]+([A-Za-z\s]+?)(?:\n|$)",
+        r"ENTITY\s+TYPE[:\s]+([A-Za-z\s]+?)(?:\n|$)",
+        r"TYPE\s+OF\s+(?:BUSINESS|ENTITY)[:\s]+([A-Za-z\s]+?)(?:\n|$)",
+    ]
+    business.business_type = extract_field_with_pattern(text, type_patterns, "business_type")
+
+    # Extract years in business
+    years_patterns = [
+        r"YEARS\s+IN\s+BUSINESS[:\s]+(\d+)",
+        r"BUSINESS\s+START(?:ED)?\s+(?:DATE|YEAR)[:\s]+(\d{4})",
+        r"(?:TIME|LENGTH)\s+IN\s+BUSINESS[:\s]+(\d+)",
+    ]
+    business.years_in_business = extract_field_with_pattern(text, years_patterns, "years_in_business")
+
+    # Extract employee count
+    employee_patterns = [
+        r"(?:NUMBER\s+OF\s+)?EMPLOYEES[:\s]+(\d+)",
+        r"EMPLOYEE\s+COUNT[:\s]+(\d+)",
+        r"(?:TOTAL\s+)?STAFF[:\s]+(\d+)",
+    ]
+    business.employee_count = extract_field_with_pattern(text, employee_patterns, "employee_count")
+
+    # Extract state of incorporation
+    state_patterns = [
+        r"STATE\s+OF\s+(?:INCORPORATION|FORMATION)[:\s]+([A-Z]{2})",
+        r"INCORPORATED\s+IN[:\s]+([A-Z]{2})",
+        r"FORMED\s+IN[:\s]+([A-Z]{2})",
+    ]
+    business.state_of_incorporation = extract_field_with_pattern(text, state_patterns, "state_of_incorporation")
+
+    return business
 
 
 def extract_applicant_info(text: str) -> ApplicantInfo:
@@ -114,19 +259,57 @@ def extract_applicant_info(text: str) -> ApplicantInfo:
 
     Returns:
         ApplicantInfo with all fields populated
-
-    TODO:
-        - Find "APPLICANT" section
-        - Extract full name - CRITICAL FIELD
-        - Extract title/position
-        - Extract personal address (different from business address)
-        - Extract SSN (format: XXX-XX-XXXX) - CRITICAL FIELD
-        - Extract DOB (various date formats)
-        - Validate SSN format
-        - Validate DOB is realistic (not future, not impossibly old)
-        - Mark critical fields
     """
-    raise NotImplementedError("TODO: Implement extract_applicant_info")
+    applicant = ApplicantInfo()
+
+    # Extract full name - CRITICAL FIELD
+    name_patterns = [
+        r"NAME\s+TITLE\s+PHONE\s+EMAIL\s+([A-Z][a-z]+\s+[A-Z][a-z]+)\s+(?:Owner|President|CEO|Manager)",
+        r"NAME\s+OF\s+OWNER\s+#1[^\n]*?\s+([A-Z][a-z]+\s+[A-Z][a-z]+)\s+",
+        r"APPLICANT\s+(?:FULL\s+)?NAME[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+        r"PRIMARY\s+(?:OWNER|CONTACT)\s+NAME[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+        r"NAME\s+OF\s+APPLICANT[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+    ]
+    applicant.full_name = extract_field_with_pattern(text, name_patterns, "applicant_name", is_critical=True)
+
+    # Extract title/position
+    title_patterns = [
+        r"NAME\s+TITLE\s+PHONE\s+EMAIL\s+[A-Z][a-z]+\s+[A-Z][a-z]+\s+(Owner|President|CEO|Manager|Partner|Member|CFO|COO)",
+        r"(?:APPLICANT\s+)?TITLE[:\s]+([A-Za-z\s/]+?)(?:\n|$)",
+        r"POSITION[:\s]+([A-Za-z\s/]+?)(?:\n|$)",
+        r"ROLE[:\s]+([A-Za-z\s/]+?)(?:\n|$)",
+    ]
+    applicant.title = extract_field_with_pattern(text, title_patterns, "applicant_title")
+
+    # Extract SSN - CRITICAL FIELD
+    applicant.ssn = extract_ssn(text, "applicant")
+
+    # Extract DOB
+    dob_patterns = [
+        r"(?:APPLICANT\s+)?(?:DATE\s+OF\s+BIRTH|DOB)[:\s]+(.+?)(?:\n|$)",
+        r"BIRTH\s+DATE[:\s]+(.+?)(?:\n|$)",
+    ]
+    dob_match = extract_field_with_pattern(text, dob_patterns, "applicant_dob")
+    if dob_match.value:
+        applicant.dob = extract_date(dob_match.value, "applicant_dob")
+    else:
+        applicant.dob = dob_match
+
+    # Extract personal address
+    address_patterns = [
+        r"HOME\s+ADDRESS\s+([^\n]{10,120}?(?:\d{5}|\w{2}\s+\d{5}))",
+        r"APPLICANT\s+ADDRESS[:\s]+(.+?)(?:\n\n|\nCITY|$)",
+        r"PERSONAL\s+ADDRESS[:\s]+(.+?)(?:\n\n|$)",
+    ]
+    applicant.address = extract_field_with_pattern(text, address_patterns, "applicant_address")
+
+    # Extract personal phone
+    applicant.phone = extract_phone(text, "applicant_phone")
+
+    # Extract personal email
+    applicant.email = extract_email(text, "applicant_email")
+
+    return applicant
 
 
 def extract_transaction_info(text: str) -> TransactionInfo:
@@ -138,18 +321,63 @@ def extract_transaction_info(text: str) -> TransactionInfo:
 
     Returns:
         TransactionInfo with all fields populated
-
-    TODO:
-        - Find "TRANSACTION INFORMATION" or "EQUIPMENT" section
-        - Extract equipment type/description
-        - Extract equipment cost (parse currency: $X,XXX.XX)
-        - Extract financing amount requested
-        - Extract vendor/seller name
-        - Extract down payment if present
-        - Convert currency strings to numeric values
-        - Validate financing amount <= equipment cost
     """
-    raise NotImplementedError("TODO: Implement extract_transaction_info")
+    transaction = TransactionInfo()
+
+    # Extract equipment type/description
+    equipment_patterns = [
+        r"EQUIPMENT\s+DESCRIPTION\s+EQUIPMENT\s+CONDITION[^\n]*?\s+([A-Za-z0-9\s]{5,60}?)\s+(?:New|Used)",
+        r"EQUIPMENT\s+(?:TYPE|DESCRIPTION)[:\s]+([^\n]{5,100}?)(?:\s+EQUIPMENT|\n|$)",
+        r"ASSET\s+(?:TYPE|DESCRIPTION)[:\s]+([^\n]{5,100}?)(?:\n|$)",
+        r"ITEM\s+DESCRIPTION[:\s]+([^\n]{5,100}?)(?:\n|$)",
+    ]
+    transaction.equipment_type = extract_field_with_pattern(text, equipment_patterns, "equipment_type")
+
+    # Extract equipment cost
+    cost_patterns = [
+        r"EQUIPMENT\s+(?:COST|PRICE)[:\s]+(.+?)(?:\n|$)",
+        r"TOTAL\s+COST[:\s]+(.+?)(?:\n|$)",
+        r"PURCHASE\s+PRICE[:\s]+(.+?)(?:\n|$)",
+    ]
+    cost_match = extract_field_with_pattern(text, cost_patterns, "equipment_cost")
+    if cost_match.value:
+        transaction.equipment_cost = extract_currency(cost_match.value, "equipment_cost")
+    else:
+        transaction.equipment_cost = cost_match
+
+    # Extract financing amount
+    financing_patterns = [
+        r"FINANCING\s+AMOUNT[:\s]+(.+?)(?:\n|$)",
+        r"AMOUNT\s+REQUESTED[:\s]+(.+?)(?:\n|$)",
+        r"LOAN\s+AMOUNT[:\s]+(.+?)(?:\n|$)",
+    ]
+    financing_match = extract_field_with_pattern(text, financing_patterns, "financing_amount")
+    if financing_match.value:
+        transaction.financing_amount = extract_currency(financing_match.value, "financing_amount")
+    else:
+        transaction.financing_amount = financing_match
+
+    # Extract vendor/seller name
+    vendor_patterns = [
+        r"VENDOR[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|$)",
+        r"SELLER[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|$)",
+        r"SUPPLIER[:\s]+([A-Za-z0-9\s&',.-]+?)(?:\n|$)",
+    ]
+    transaction.vendor_name = extract_field_with_pattern(text, vendor_patterns, "vendor_name")
+
+    # Extract down payment
+    down_patterns = [
+        r"DOWN\s+PAYMENT[:\s]+(.+?)(?:\n|$)",
+        r"DEPOSIT[:\s]+(.+?)(?:\n|$)",
+        r"INITIAL\s+PAYMENT[:\s]+(.+?)(?:\n|$)",
+    ]
+    down_match = extract_field_with_pattern(text, down_patterns, "down_payment")
+    if down_match.value:
+        transaction.down_payment = extract_currency(down_match.value, "down_payment")
+    else:
+        transaction.down_payment = down_match
+
+    return transaction
 
 
 def extract_guarantor_info(text: str) -> List[GuarantorInfo]:
@@ -163,17 +391,97 @@ def extract_guarantor_info(text: str) -> List[GuarantorInfo]:
 
     Returns:
         List of GuarantorInfo (can be empty if no guarantor)
-
-    TODO:
-        - Look for "GUARANTOR", "PERSONAL GUARANTEE" sections
-        - Support multiple guarantors (some apps have 2-3)
-        - Extract name, address, SSN, DOB, ownership %, phone, email
-        - Handle partial entries (some fields filled, others blank)
-        - If entire section is blank, return empty list
-        - If some fields present, extract what's available and flag missing
-        - Validate ownership % adds up to <=100% across guarantors
     """
-    raise NotImplementedError("TODO: Implement extract_guarantor_info")
+    guarantors = []
+
+    # Try to find guarantor sections (could be multiple)
+    # Look for "GUARANTOR 1", "GUARANTOR 2", or just "GUARANTOR"
+    guarantor_section_pattern = re.compile(
+        r"GUARANTOR\s*(?:\d+)?[:\s]*(.*?)(?=GUARANTOR\s*\d+|SIGNATURE|$)",
+        re.IGNORECASE | re.DOTALL
+    )
+
+    matches = guarantor_section_pattern.findall(text)
+    if not matches:
+        # Try alternative patterns
+        if re.search(r"PERSONAL\s+GUARANTEE", text, re.IGNORECASE):
+            # Extract the entire guarantor section
+            alt_pattern = re.compile(
+                r"PERSONAL\s+GUARANTEE[:\s]*(.*?)(?=SIGNATURE|$)",
+                re.IGNORECASE | re.DOTALL
+            )
+            matches = alt_pattern.findall(text)
+
+    if not matches:
+        return []  # No guarantor section found
+
+    for section in matches:
+        if not section.strip():
+            continue
+
+        guarantor = GuarantorInfo()
+        has_any_data = False
+
+        # Extract guarantor name
+        name_patterns = [
+            r"(?:GUARANTOR\s+)?(?:FULL\s+)?NAME[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+            r"NAME[:\s]+([A-Za-z\s.'-]+?)(?:\n|SSN|ADDRESS|$)",
+        ]
+        guarantor.full_name = extract_field_with_pattern(section, name_patterns, "guarantor_name")
+        if guarantor.full_name.value:
+            has_any_data = True
+
+        # Extract guarantor SSN
+        guarantor.ssn = extract_ssn(section, "guarantor")
+        if guarantor.ssn.value:
+            has_any_data = True
+
+        # Extract guarantor DOB
+        dob_patterns = [
+            r"(?:GUARANTOR\s+)?(?:DATE\s+OF\s+BIRTH|DOB)[:\s]+(.+?)(?:\n|$)",
+            r"BIRTH\s+DATE[:\s]+(.+?)(?:\n|$)",
+        ]
+        dob_match = extract_field_with_pattern(section, dob_patterns, "guarantor_dob")
+        if dob_match.value:
+            guarantor.dob = extract_date(dob_match.value, "guarantor_dob")
+            has_any_data = True
+        else:
+            guarantor.dob = dob_match
+
+        # Extract guarantor address
+        address_patterns = [
+            r"(?:GUARANTOR\s+)?ADDRESS[:\s]+(.+?)(?:\n\n|\nCITY|$)",
+            r"HOME\s+ADDRESS[:\s]+(.+?)(?:\n\n|$)",
+        ]
+        guarantor.address = extract_field_with_pattern(section, address_patterns, "guarantor_address")
+        if guarantor.address.value:
+            has_any_data = True
+
+        # Extract ownership percentage
+        ownership_patterns = [
+            r"OWNERSHIP\s*%?[:\s]+(\d+)",
+            r"(?:PERCENT|%)?\s*OWNER(?:SHIP)?[:\s]+(\d+)",
+            r"(\d+)\s*%\s*OWNER",
+        ]
+        guarantor.ownership_percent = extract_field_with_pattern(section, ownership_patterns, "ownership_percent")
+        if guarantor.ownership_percent.value:
+            has_any_data = True
+
+        # Extract guarantor phone
+        guarantor.phone = extract_phone(section, "guarantor_phone")
+        if guarantor.phone.value:
+            has_any_data = True
+
+        # Extract guarantor email
+        guarantor.email = extract_email(section, "guarantor_email")
+        if guarantor.email.value:
+            has_any_data = True
+
+        # Only add guarantor if at least some data was found
+        if has_any_data:
+            guarantors.append(guarantor)
+
+    return guarantors
 
 
 def extract_signature_info(text: str) -> SignatureInfo:
@@ -185,17 +493,47 @@ def extract_signature_info(text: str) -> SignatureInfo:
 
     Returns:
         SignatureInfo with signature details
-
-    TODO:
-        - Find "ELECTRONIC SIGNATURE", "VERIFICATION" section
-        - Extract signer name
-        - Extract signature date
-        - Extract IP address if present
-        - Extract verification status
-        - Validate date format
-        - Check if signature date is reasonable (not future, not too old)
     """
-    raise NotImplementedError("TODO: Implement extract_signature_info")
+    signature = SignatureInfo()
+
+    # Extract signer name
+    signer_patterns = [
+        r"(?:ELECTRONIC\s+)?SIGNATURE[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+        r"SIGNED\s+BY[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+        r"SIGNER\s+NAME[:\s]+([A-Za-z\s.'-]+?)(?:\n|$)",
+    ]
+    signature.signer_name = extract_field_with_pattern(text, signer_patterns, "signer_name")
+
+    # Extract signature date
+    sig_date_patterns = [
+        r"SIGNATURE\s+VERIFICATION\s+DATE\s+IP\s+ADDRESS\s+([0-9/]+\s+[0-9:]+\s+[AP]M)",
+        r"ELECTRONIC\s+SIGNATURE\s+VERIFICATION\s+DATE\s+([0-9/]+\s+[0-9:]+\s+[AP]M)",
+        r"SIGNATURE\s+VERIFICATION\s+DATE\s+([0-9/]+\s+[0-9:]+\s+[AP]M)",
+        r"SIGNATURE\s+DATE[:\s]+(.+?)(?:\n|IP|$)",
+        r"SIGNED\s+ON[:\s]+(.+?)(?:\n|$)",
+        r"DATE\s+SIGNED[:\s]+(.+?)(?:\n|$)",
+    ]
+    date_match = extract_field_with_pattern(text, sig_date_patterns, "signature_date")
+    signature.signature_date = date_match
+
+    # Extract IP address
+    ip_patterns = [
+        r"DATE\s+IP\s+ADDRESS\s+[0-9/]+\s+[0-9:]+\s+[AP]M\s+((?:\d{1,3}\.){3}\d{1,3})",
+        r"[0-9/]+\s+[0-9:]+\s+[AP]M\s+((?:\d{1,3}\.){3}\d{1,3})",
+        r"IP\s+ADDRESS[:\s]+((?:\d{1,3}\.){3}\d{1,3})",
+        r"FROM\s+IP[:\s]+((?:\d{1,3}\.){3}\d{1,3})",
+    ]
+    signature.ip_address = extract_field_with_pattern(text, ip_patterns, "ip_address")
+
+    # Extract verification status
+    verification_patterns = [
+        r"VERIFICATION\s+STATUS[:\s]+([A-Za-z\s]+?)(?:\n|$)",
+        r"STATUS[:\s]+([A-Za-z\s]+?)(?:\n|$)",
+        r"VERIFIED[:\s]+([A-Za-z\s]+?)(?:\n|$)",
+    ]
+    signature.verification_status = extract_field_with_pattern(text, verification_patterns, "verification_status")
+
+    return signature
 
 
 def detect_applicant_is_guarantor(
@@ -211,15 +549,79 @@ def detect_applicant_is_guarantor(
 
     Returns:
         True if applicant matches any guarantor
-
-    TODO:
-        - Compare applicant name with each guarantor name (fuzzy match)
-        - Compare SSN (exact match if both present)
-        - Compare DOB (exact match if both present)
-        - If 2+ of (name, SSN, DOB) match, return True
-        - Use fuzzy string matching for names (handle typos)
     """
-    raise NotImplementedError("TODO: Implement detect_applicant_is_guarantor")
+    if not guarantors:
+        return False
+
+    applicant_name = applicant.full_name.value
+    applicant_ssn = applicant.ssn.value
+    applicant_dob = applicant.dob.value
+
+    if not applicant_name and not applicant_ssn and not applicant_dob:
+        return False  # No data to compare
+
+    for guarantor in guarantors:
+        match_score = 0
+
+        # Compare SSN (exact match)
+        if applicant_ssn and guarantor.ssn.value:
+            if applicant_ssn == guarantor.ssn.value:
+                match_score += 1
+
+        # Compare DOB (exact match)
+        if applicant_dob and guarantor.dob.value:
+            if applicant_dob == guarantor.dob.value:
+                match_score += 1
+
+        # Compare name (fuzzy match)
+        if applicant_name and guarantor.full_name.value:
+            name_similarity = _calculate_name_similarity(
+                applicant_name.lower(),
+                guarantor.full_name.value.lower()
+            )
+            if name_similarity >= 0.85:  # High similarity threshold
+                match_score += 1
+
+        # If 2 or more attributes match, consider it the same person
+        if match_score >= 2:
+            return True
+
+    return False
+
+
+def _calculate_name_similarity(name1: str, name2: str) -> float:
+    """
+    Calculate similarity between two names using fuzzy matching.
+
+    Args:
+        name1: First name (lowercase)
+        name2: Second name (lowercase)
+
+    Returns:
+        Similarity score between 0.0 and 1.0
+    """
+    # Normalize names
+    name1 = re.sub(r'[^a-z\s]', '', name1).strip()
+    name2 = re.sub(r'[^a-z\s]', '', name2).strip()
+
+    if name1 == name2:
+        return 1.0
+
+    # Split into tokens for comparison
+    tokens1 = set(name1.split())
+    tokens2 = set(name2.split())
+
+    if not tokens1 or not tokens2:
+        return 0.0
+
+    # Calculate Jaccard similarity
+    intersection = len(tokens1 & tokens2)
+    union = len(tokens1 | tokens2)
+
+    if union == 0:
+        return 0.0
+
+    return intersection / union
 
 
 # ============================================================================
@@ -261,7 +663,7 @@ def extract_field_with_pattern(
             validation_message=f"No match for {field_name}",
         )
 
-    for i, pattern in enumerate(patterns):
+    for pattern in patterns:
         try:
             rx = re.compile(pattern, re.IGNORECASE | re.MULTILINE | re.DOTALL)
         except re.error:

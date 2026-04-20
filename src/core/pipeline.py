@@ -6,15 +6,15 @@ Responsible for:
   - Passing DocumentRecords between modules
   - Providing a single run_pipeline() entry point called by the API/backend
 
-Current pipeline order (Modules 1 & 2):
-  Upload → Validate → Parse → Classify → (downstream modules TBD)
+Current pipeline order:
+  Upload → Validate → Parse → Classify → Extract → Verify → Check Duplicates
 
 Each step receives the list of DocumentRecords and returns an updated list.
 The pipeline short-circuits individual records on failure (INVALID status)
 but continues processing other records in the batch.
 """
 
-from typing import List
+from typing import List, Optional
 from src.core.utils.models import DocumentRecord, DocumentType, FileStatus
 
 
@@ -30,18 +30,23 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
       3. route_to_parser()            — extract text from each valid file
       4. classify_batch()             — classify each file's report type
       5. extract_credit_application() — extract structured fields from credit apps
-      6. check_for_duplicates()       — flag duplicate report types
+      6. verify_reports()             — cross-check reports against application
+      7. check_for_duplicates()       — flag duplicate report types
 
     Args:
         files — List of raw uploaded file objects from the web framework
 
-    Returns list of DocumentRecords (mix of VALID, INVALID, DUPLICATE, UNKNOWN_TYPE)
+    Returns:
+        Tuple of (doc_records, verification_result)
+        - doc_records: List of DocumentRecords
+        - verification_result: VerificationResult or None if no credit app found
     """
     from src.core.modules.ingestion.uploader import handle_upload
     from src.core.modules.ingestion.validator import validate_file
     from src.core.modules.ingestion.uploader import route_to_parser
     from src.core.modules.classification.classifier import classify_batch
     from src.core.modules.extraction.extractor import extract_credit_application
+    from src.core.modules.verification.verifier import verify_reports
     from src.core.modules.ingestion.uploader import check_for_duplicates
 
     # Step 1: Handle upload (creates DocumentRecords)
@@ -65,7 +70,7 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
         classify_batch(valid_records)
 
     # Step 5: Extract structured data from Credit Applications
-
+    application_profile = None
     for record in valid_records:
         if record.doc_type == DocumentType.CREDIT_APPLICATION:
             file_path = record.metadata.get('file_path', '') or None
@@ -77,6 +82,7 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
                     pdf_path=file_path,
                 )
                 record.application_profile = profile
+                application_profile = profile  # Save for verification step
 
                 if profile.has_critical_errors:
                     record.mark_invalid(
@@ -86,10 +92,20 @@ def run_pipeline(files: list) -> List[DocumentRecord]:
             except NotImplementedError:
                 pass  # Module 3 not yet implemented
 
-    # Step 6: Check for duplicates across all classified records
+    # Step 6: Verify reports against credit application
+    verification_result = None
+    if application_profile:
+        verification_result = verify_reports(application_profile, doc_records)
+
+        # Store verification result in metadata for downstream use
+        for record in doc_records:
+            if record.doc_type == DocumentType.CREDIT_APPLICATION:
+                record.metadata['verification_result'] = verification_result
+
+    # Step 7: Check for duplicates across all classified records
     doc_records = check_for_duplicates(doc_records, [])
 
-    return doc_records
+    return doc_records, verification_result
 
 
 def filter_valid_records(doc_records: List[DocumentRecord]) -> List[DocumentRecord]:

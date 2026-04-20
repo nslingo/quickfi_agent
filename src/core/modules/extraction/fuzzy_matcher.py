@@ -156,17 +156,7 @@ def normalize_address(address: str) -> str:
 
     Returns:
         Normalized address
-
-    TODO:
-        - Convert to lowercase
-        - Standardize abbreviations (St -> Street, Ave -> Avenue)
-        - Remove unit/apt numbers (optional)
-        - Remove extra whitespace
-        - Handle common variations (North vs N, etc.)
     """
-import re
-
-def normalize_address(address: str) -> str:
     address = address.lower()
 
     # common abbreviation mapping
@@ -176,17 +166,25 @@ def normalize_address(address: str) -> str:
         r"\broad\b": "rd",
         r"\bdrive\b": "dr",
         r"\blane\b": "ln",
+        r"\bboulevard\b": "blvd",
+        r"\bcourt\b": "ct",
+        r"\bplace\b": "pl",
+        r"\bcircle\b": "cir",
         r"\bnorth\b": "n",
         r"\bsouth\b": "s",
         r"\beast\b": "e",
         r"\bwest\b": "w",
+        r"\bnortheast\b": "ne",
+        r"\bnorthwest\b": "nw",
+        r"\bsoutheast\b": "se",
+        r"\bsouthwest\b": "sw",
     }
 
     for pattern, repl in replacements.items():
         address = re.sub(pattern, repl, address)
 
     # remove apartment/unit numbers
-    address = re.sub(r"\b(apt|unit|suite|ste)\s*\w+\b", "", address)
+    address = re.sub(r"\b(apt|apartment|unit|suite|ste)\s*\w+\b", "", address, flags=re.IGNORECASE)
 
     # remove punctuation
     address = re.sub(r"[^\w\s]", "", address)
@@ -206,12 +204,97 @@ def detect_common_ocr_errors(text: str) -> str:
 
     Returns:
         Text with common errors corrected
-
-    TODO:
-        - Replace O with 0 in numeric contexts
-        - Replace l with 1 in numeric contexts
-        - Replace S with 5 in numeric contexts
-        - Handle context-specific corrections
-        - Be conservative - only fix obvious errors
     """
-    raise NotImplementedError("TODO: Implement detect_common_ocr_errors")
+    if not text:
+        return text
+
+    # Apply OCR corrections conservatively
+    # We use regex to target likely numeric contexts
+
+    # Replace O with 0 in contexts that look numeric
+    # Match patterns like: "1O5" -> "105", "O123" -> "0123"
+    text = re.sub(r'(?<=\d)O(?=\d)', '0', text)  # O between digits
+    text = re.sub(r'(?<=\d)O\b', '0', text)       # O after digit at word boundary
+    text = re.sub(r'\bO(?=\d)', '0', text)        # O before digit at word boundary
+
+    # Replace l (lowercase L) with 1 in numeric contexts
+    text = re.sub(r'(?<=\d)l(?=\d)', '1', text)  # l between digits
+    text = re.sub(r'(?<=\d)l\b', '1', text)       # l after digit at word boundary
+    text = re.sub(r'\bl(?=\d)', '1', text)        # l before digit at word boundary
+
+    # Replace | (pipe) with 1 in numeric contexts
+    text = re.sub(r'(?<=\d)\|(?=\d)', '1', text)  # | between digits
+    text = re.sub(r'(?<=\d)\|\b', '1', text)      # | after digit at word boundary
+    text = re.sub(r'\b\|(?=\d)', '1', text)       # | before digit at word boundary
+
+    # Replace S with 5 in numeric contexts (more conservative)
+    text = re.sub(r'(?<=\d)S(?=\d)', '5', text)  # S between digits
+
+    # Replace I (capital i) with 1 in numeric contexts
+    text = re.sub(r'(?<=\d)I(?=\d)', '1', text)  # I between digits
+    text = re.sub(r'(?<=\d)I\b', '1', text)       # I after digit at word boundary
+    text = re.sub(r'\bI(?=\d)', '1', text)        # I before digit at word boundary
+
+    return text
+
+
+def fuzzy_match_name(name1: str, name2: str) -> Tuple[bool, float]:
+    """
+    Fuzzy match two names to detect near-matches.
+
+    Args:
+        name1: First name
+        name2: Second name
+
+    Returns:
+        Tuple of (is_match, similarity_score)
+        - is_match: True if similarity >= 80%
+        - similarity_score: Float between 0.0 and 1.0
+    """
+    if not name1 or not name2:
+        return (False, 0.0)
+
+    # Normalize both names
+    norm1 = normalize_name(name1)
+    norm2 = normalize_name(name2)
+
+    # Calculate similarity
+    similarity = calculate_similarity(norm1, norm2)
+
+    # Match if similarity >= 80%
+    is_match = similarity >= 0.80
+
+    return (is_match, similarity)
+
+
+def fuzzy_match_address(addr1: str, addr2: str) -> Tuple[bool, float]:
+    """
+    Fuzzy match two addresses to detect near-matches.
+
+    Args:
+        addr1: First address
+        addr2: Second address
+
+    Returns:
+        Tuple of (is_match, similarity_score)
+        - is_match: True if similarity >= 75%
+        - similarity_score: Float between 0.0 and 1.0
+    """
+    if not addr1 or not addr2:
+        return (False, 0.0)
+
+    # Apply OCR error correction first
+    addr1_corrected = detect_common_ocr_errors(addr1)
+    addr2_corrected = detect_common_ocr_errors(addr2)
+
+    # Normalize both addresses
+    norm1 = normalize_address(addr1_corrected)
+    norm2 = normalize_address(addr2_corrected)
+
+    # Calculate similarity
+    similarity = calculate_similarity(norm1, norm2)
+
+    # Match if similarity >= 75%
+    is_match = similarity >= 0.75
+
+    return (is_match, similarity)
