@@ -152,7 +152,30 @@ def _determine_legal_name(legal_names: List[SourcedValue]) -> SourcedValue:
     # TODO: If Middesk is missing, use D&B or Risk Inform Business
     # TODO: If all high-trust sources are missing, use credit application
     # TODO: Return the selected legal name with source attribution
-    raise NotImplementedError("Module 5: _determine_legal_name not yet implemented")
+    if not legal_names:
+        raise ValueError("No legal names available for determination")
+
+    sorted_names = sorted(
+        legal_names,
+        key=lambda x: x.source_trust.value,
+        reverse=True
+    )
+
+    middesk = [n for n in sorted_names if n.source_trust == SourceTrust.HIGHEST]
+    high = [n for n in sorted_names if n.source_trust == SourceTrust.HIGH]
+    medium = [n for n in sorted_names if n.source_trust == SourceTrust.MEDIUM]
+    low = [n for n in sorted_names if n.source_trust == SourceTrust.LOW]
+
+    if middesk:
+        return middesk[0]
+
+    if high:
+        return high[0]
+
+    if medium:
+        return medium[0]
+
+    return low[0]  
 
 
 def _determine_headquarters_address(addresses: List[AddressInfo]) -> AddressInfo:
@@ -177,7 +200,42 @@ def _determine_headquarters_address(addresses: List[AddressInfo]) -> AddressInfo
     # TODO: If all high-trust sources are missing, use credit application
     # TODO: Mark the selected address as primary (is_primary = True)
     # TODO: Return the selected address with source attribution
-    raise NotImplementedError("Module 5: _determine_headquarters_address not yet implemented")
+    if not addresses:
+        raise ValueError("No addresses available for determination")
+
+    preferred_types = {AddressType.HEADQUARTERS, AddressType.REGISTERED}
+
+    preferred_addresses = [
+        addr for addr in addresses if addr.address_type in preferred_types
+    ]
+
+    candidate_addresses = preferred_addresses if preferred_addresses else addresses
+
+    sorted_addresses = sorted(
+        candidate_addresses,
+        key=lambda x: x.source_trust.value,
+        reverse=True
+    )
+
+
+    middesk = [a for a in sorted_addresses if a.source_trust == SourceTrust.HIGHEST]
+    high = [a for a in sorted_addresses if a.source_trust == SourceTrust.HIGH]
+    medium = [a for a in sorted_addresses if a.source_trust == SourceTrust.MEDIUM]
+    low = [a for a in sorted_addresses if a.source_trust == SourceTrust.LOW]
+
+
+    if middesk:
+        selected = middesk[0]
+    elif high:
+        selected = high[0]
+    elif medium:
+        selected = medium[0]
+    else:
+        selected = low[0]
+
+    selected.is_primary = True
+
+    return selected
 
 
 def _extract_dba(
